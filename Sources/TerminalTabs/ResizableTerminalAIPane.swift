@@ -13,6 +13,7 @@ struct ResizableTerminalAIPane: View {
     @State private var aiPanelHeight: CGFloat = 280
     @State private var dragStartHeight: CGFloat?
     @State private var isHoveringDivider = false
+    @State private var isDraggingDivider = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -45,11 +46,11 @@ struct ResizableTerminalAIPane: View {
 
     private func resizeHandle(containerHeight: CGFloat) -> some View {
         Rectangle()
-            .fill(isHoveringDivider ? TerminalTheme.cyan.opacity(0.08) : .clear)
+            .fill(isActive ? TerminalTheme.cyan.opacity(0.08) : .clear)
             .frame(height: Self.dividerHeight)
             .overlay {
                 Capsule()
-                    .fill(isHoveringDivider ? TerminalTheme.cyan.opacity(0.8) : .white.opacity(0.18))
+                    .fill(isActive ? TerminalTheme.cyan.opacity(0.8) : .white.opacity(0.18))
                     .frame(width: 48, height: 3)
             }
             .contentShape(.rect)
@@ -60,24 +61,39 @@ struct ResizableTerminalAIPane: View {
                     NSCursor.resizeUpDown.set()
                 case .ended:
                     isHoveringDivider = false
-                    NSCursor.arrow.set()
+                    if !isDraggingDivider { NSCursor.arrow.set() }
                 }
             }
+            .onDisappear { NSCursor.arrow.set() }
             .gesture(
-                DragGesture(minimumDistance: 1)
+                // Measure translation in screen space so the handle's own
+                // movement while the panel resizes doesn't corrupt the delta.
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
+                        isDraggingDivider = true
+                        NSCursor.resizeUpDown.set()
                         let startHeight = dragStartHeight ?? aiPanelHeight
                         dragStartHeight = startHeight
-                        aiPanelHeight = Self.clampedPanelHeight(
-                            startHeight - value.translation.height,
-                            containerHeight: containerHeight
-                        )
+                        var tx = Transaction()
+                        tx.disablesAnimations = true
+                        withTransaction(tx) {
+                            aiPanelHeight = Self.clampedPanelHeight(
+                                startHeight - value.translation.height,
+                                containerHeight: containerHeight
+                            )
+                        }
                     }
-                    .onEnded { _ in dragStartHeight = nil }
+                    .onEnded { _ in
+                        dragStartHeight = nil
+                        isDraggingDivider = false
+                        if !isHoveringDivider { NSCursor.arrow.set() }
+                    }
             )
             .accessibilityLabel("Resize Terminal AI panel")
             .help("Drag to resize Terminal AI")
     }
+
+    private var isActive: Bool { isHoveringDivider || isDraggingDivider }
 
     static func clampedPanelHeight(
         _ requestedHeight: CGFloat,
