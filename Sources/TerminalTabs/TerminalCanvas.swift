@@ -286,17 +286,34 @@ final class TerminalNSView: NSView,
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.focusTerminal() }
+            Task { @MainActor in self?.focusTerminalIfAppropriate() }
         }
         Task { @MainActor [weak self] in
             await Task.yield()
-            self?.focusTerminal()
+            self?.focusTerminalIfAppropriate()
         }
     }
 
+    /// Unconditionally make the terminal first responder. Use for direct user
+    /// actions (clicking the terminal, block navigation).
     private func focusTerminal() {
         guard let window else { return }
         if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        if window.firstResponder !== self { window.makeFirstResponder(self) }
+    }
+
+    /// Focus the terminal only when it won't interrupt the user. Used by the
+    /// automatic window/view focus hooks so typing in the AI chat field (or a
+    /// rename field) isn't yanked away the moment the window becomes key.
+    private func focusTerminalIfAppropriate() {
+        guard let window, window.isKeyWindow else { return }
+        if window.firstResponder === self { return }
+        // A focused NSTextField/NSTextView installs an NSText field editor as
+        // the window's first responder. Never steal focus from live text input.
+        if let responder = window.firstResponder as? NSResponder,
+           responder is NSText || responder is NSTextView {
+            return
+        }
         window.makeFirstResponder(self)
     }
 
