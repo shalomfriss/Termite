@@ -15,14 +15,20 @@ struct GraphicalFilePreviewPane: View {
         CodePreviewFileDetector.isCodeFile(fileURL)
     }
 
+    private var isImageFile: Bool {
+        ImagePreviewFileDetector.isImageFile(fileURL)
+    }
+
+    private var headerSymbol: String {
+        if isImageFile { return "photo.fill" }
+        if isCodeFile { return "chevron.left.forwardslash.chevron.right" }
+        return "doc.text.fill"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(
-                    systemName: isCodeFile
-                        ? "chevron.left.forwardslash.chevron.right"
-                        : "doc.text.fill"
-                )
+                Image(systemName: headerSymbol)
                     .foregroundStyle(TerminalTheme.cyan)
                     .accessibilityHidden(true)
 
@@ -58,8 +64,13 @@ struct GraphicalFilePreviewPane: View {
                         description: Text(errorMessage)
                     )
                 } else if isAvailable {
-                    TextFilePreview(url: fileURL, highlightsSyntax: isCodeFile)
-                        .id(item.path)
+                    if isImageFile {
+                        ImageFilePreview(url: fileURL)
+                            .id(item.path)
+                    } else {
+                        TextFilePreview(url: fileURL, highlightsSyntax: isCodeFile)
+                            .id(item.path)
+                    }
                 } else {
                     ProgressView("Loading preview…")
                 }
