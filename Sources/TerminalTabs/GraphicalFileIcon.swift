@@ -31,14 +31,10 @@ enum GraphicalFileIcon {
         ) else {
             return Data(repeating: 0, count: pixelSize * pixelSize * 4)
         }
-        return renderCGImage(source, inset: 3, flip: true)
+        return renderCGImage(source, inset: 3)
     }
 
-    // flip: true  — NSImage-sourced CGImages have row-0 at the bottom (NSImage's flipped
-    //               coordinate space), so the transform is needed to put row-0 at the top
-    //               for the Kitty protocol.
-    // flip: false — CGImages loaded directly from PNG have row-0 at the top already.
-    private static func renderCGImage(_ source: CGImage, inset: CGFloat = 0, flip: Bool = true) -> Data {
+    private static func renderCGImage(_ source: CGImage, inset: CGFloat = 0) -> Data {
         var pixels = [UInt8](repeating: 0, count: pixelSize * pixelSize * 4)
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
             CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -55,10 +51,6 @@ enum GraphicalFileIcon {
                     bitmapInfo: bitmapInfo.rawValue
                   ) else { return }
             context.interpolationQuality = .high
-            if flip {
-                context.translateBy(x: 0, y: CGFloat(pixelSize))
-                context.scaleBy(x: 1, y: -1)
-            }
             if inset > 0 {
                 context.setShadow(
                     offset: CGSize(width: 0, height: 1.5),
@@ -66,9 +58,20 @@ enum GraphicalFileIcon {
                     color: NSColor.black.withAlphaComponent(0.32).cgColor
                 )
             }
-            let rect = CGRect(x: inset, y: inset,
-                              width: CGFloat(pixelSize) - inset * 2,
-                              height: CGFloat(pixelSize) - inset * 2)
+            // Aspect-fit the source into the available box, centered, so
+            // non-square symbols (e.g. folder.fill) keep their proportions.
+            let box = CGFloat(pixelSize) - inset * 2
+            let sourceWidth = CGFloat(source.width)
+            let sourceHeight = CGFloat(source.height)
+            let scale = min(box / max(sourceWidth, 1), box / max(sourceHeight, 1))
+            let drawWidth = sourceWidth * scale
+            let drawHeight = sourceHeight * scale
+            let rect = CGRect(
+                x: (CGFloat(pixelSize) - drawWidth) / 2,
+                y: (CGFloat(pixelSize) - drawHeight) / 2,
+                width: drawWidth,
+                height: drawHeight
+            )
             context.draw(source, in: rect)
         }
         for offset in stride(from: 0, to: pixels.count, by: 4) {
