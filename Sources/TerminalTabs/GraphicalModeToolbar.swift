@@ -79,22 +79,6 @@ struct GraphicalModeToolbar: View {
                         .help("Opening folder…")
                 }
 
-                Button("Attach listing to AI Chat", systemImage: "paperclip") {
-                    session.attachGraphicalOutputToAI()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.toolbarIcon)
-                .disabled(!session.canAttachGraphicalOutputToAI)
-                .help("Attach directory listing to AI Chat")
-
-                Button("Refresh directory", systemImage: "arrow.clockwise") {
-                    session.showCurrentDirectoryGraphically()
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.toolbarIcon)
-                .disabled(session.isGraphicalNavigationInProgress)
-                .help("Refresh directory")
-
                 Button("New folder", systemImage: "folder.badge.plus") {
                     isNewFolderPopoverPresented = true
                 }
