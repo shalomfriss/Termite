@@ -5,6 +5,9 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
+        // Show tooltips (including SwiftUI .help) after 0.5s instead of the
+        // ~2s AppKit default. Registered as a fallback so it doesn't persist.
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 500])
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
