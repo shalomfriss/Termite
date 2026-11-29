@@ -1108,13 +1108,23 @@ final class TerminalSession: ObservableObject, Identifiable {
         graphicalStartupTask = nil
         graphicalNavigationGeneration &+= 1
         let generation = graphicalNavigationGeneration
-        graphicalNavigationTask?.cancel()
+        // Cancel the in-flight navigation and keep a handle to it so the new
+        // task can wait for it to fully unwind before touching the VT. Swift
+        // cancellation is cooperative, so without this the superseded task can
+        // keep feeding output to libghostty-vt while this one does too —
+        // interleaved writes on the same session can corrupt its state.
+        let previousTask = graphicalNavigationTask
+        previousTask?.cancel()
         isGraphicalNavigationInProgress = true
         workingDirectory = targetURL.path
         revision &+= 1
 
         graphicalNavigationTask = Task { @MainActor [weak self] in
+            await previousTask?.value
             guard let self else { return }
+            // A newer navigation may have superseded this one while we waited
+            // for the previous task to finish; if so, leave its state untouched.
+            guard generation == self.graphicalNavigationGeneration else { return }
             do {
                 try await Self.ensureUbiquitousItemIsAvailable(at: targetURL)
                 try Task.checkCancellation()
