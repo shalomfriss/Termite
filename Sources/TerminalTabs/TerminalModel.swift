@@ -1533,6 +1533,10 @@ final class TerminalSession: ObservableObject, Identifiable {
             isLoading: false
         )
         currentGraphicalPlacementIDs.removeAll(keepingCapacity: true)
+        // Drop the previous listing's placement bookkeeping so stale placement
+        // IDs can't be resolved to items that no longer exist on screen.
+        graphicalItemsByPlacementID.removeAll(keepingCapacity: true)
+        graphicalHitLayoutsByPlacementID.removeAll(keepingCapacity: true)
         currentGraphicalNavigationColumnCount = if request.detailed
             || graphicalViewMode == .list {
             1
@@ -1557,6 +1561,12 @@ final class TerminalSession: ObservableObject, Identifiable {
 
         var output = Data()
         func append(_ value: String) { output.append(contentsOf: value.utf8) }
+        // Delete every existing Kitty image/placement before transmitting the
+        // new listing. Clearing the screen cells (CSI 2J) does not remove image
+        // placements, so without this each navigation stacks another folder
+        // display on top of the last and the placement store grows without
+        // bound — the source of the crash when clicking quickly between folders.
+        append("\u{1B}_Ga=d,d=A\u{1B}\\")
         if let command { append(command + "\r\n") }
         for (kind, imageID) in imageIDs {
             let pixels = GraphicalFileIcon.pixels(for: kind)
