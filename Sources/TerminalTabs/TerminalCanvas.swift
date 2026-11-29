@@ -311,7 +311,7 @@ final class TerminalNSView: NSView,
         if window.firstResponder === self { return }
         // A focused NSTextField/NSTextView installs an NSText field editor as
         // the window's first responder. Never steal focus from live text input.
-        if let responder = window.firstResponder as? NSResponder,
+        if let responder = window.firstResponder,
            responder is NSText || responder is NSTextView {
             return
         }
