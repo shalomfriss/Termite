@@ -74,6 +74,7 @@ final class TerminalNSView: NSView,
     private static let foldButtonSize: CGFloat = 16
     private static let foldButtonMargin: CGFloat = 5
     private static let collapsedBlockHeight: CGFloat = foldButtonSize + foldButtonMargin * 2
+    private static let graphicalListingTopGap: CGFloat = 10
     static let blockCornerRadius: CGFloat = 4
     private static let blockOuterMargin: CGFloat = 8
     private static let terminalContentInset: CGFloat = 10
@@ -1700,6 +1701,15 @@ final class TerminalNSView: NSView,
         let textRows = Set((0..<Int(frame.rows)).filter {
             rowHasVisibleContent($0, frame: frame, cells: cells)
         })
+        // For each block, the first graphical-listing row that has a command/
+        // text row above it inside the same block — the gap goes there.
+        var graphicalGapRows: Set<Int> = []
+        for range in ranges {
+            if let firstGraphicalRow = range.first(where: { graphicalRows.contains($0) }),
+               firstGraphicalRow > range.lowerBound {
+                graphicalGapRows.insert(firstGraphicalRow)
+            }
+        }
         return TerminalBlockVisualLayout.make(
             ranges: ranges,
             rowCount: Int(frame.rows),
@@ -1716,7 +1726,9 @@ final class TerminalNSView: NSView,
             contentPadding: Self.blockContentPadding,
             blockSpacing: Self.blockSpacing,
             topInset: Self.blockTopInset,
-            collapsedBlockHeight: Self.collapsedBlockHeight
+            collapsedBlockHeight: Self.collapsedBlockHeight,
+            graphicalGapRows: graphicalGapRows,
+            graphicalTopGap: Self.graphicalListingTopGap
         )
     }
 

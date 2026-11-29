@@ -19,7 +19,9 @@ struct TerminalBlockVisualLayout {
         contentPadding: CGFloat = 20,
         blockSpacing: CGFloat = 10,
         topInset: CGFloat = 0,
-        collapsedBlockHeight: CGFloat = 26
+        collapsedBlockHeight: CGFloat = 26,
+        graphicalGapRows: Set<Int> = [],
+        graphicalTopGap: CGFloat = 0
     ) -> TerminalBlockVisualLayout {
         guard rowCount > 0 else {
             return TerminalBlockVisualLayout(
@@ -52,6 +54,7 @@ struct TerminalBlockVisualLayout {
 
         var rowOffsets = Array(repeating: CGFloat.zero, count: rowCount)
         var hiddenRows: Set<Int> = []
+        var gappedRangeStarts: Set<Int> = []
         var accumulatedOffset: CGFloat = ranges.isEmpty ? 0 : topInset
         var rangeIndex = 0
         for row in 0..<rowCount {
@@ -74,6 +77,14 @@ struct TerminalBlockVisualLayout {
             let isFullyCollapsed = range.map { fullyCollapsedRangeStarts.contains($0.lowerBound) } ?? false
             let collapsedVisibleRow = range.flatMap { resolvedCollapsedVisibleRows[$0.lowerBound] }
             let isCollapsed = collapsedVisibleRow != nil
+
+            // Insert a gap above the first graphical-listing row so the folder
+            // icons don't butt up against the command line above them.
+            if graphicalTopGap > 0, graphicalGapRows.contains(row),
+               let range, !isFullyCollapsed, !isCollapsed {
+                accumulatedOffset += graphicalTopGap
+                gappedRangeStarts.insert(range.lowerBound)
+            }
 
             if isFullyCollapsed, let range, range.contains(row) {
                 hiddenRows.insert(row)
@@ -111,11 +122,14 @@ struct TerminalBlockVisualLayout {
             let firstOffset = rowOffsets.indices.contains(visibleRow) ? rowOffsets[visibleRow] : 0
             let visibleRowCount = resolvedCollapsedVisibleRows[range.lowerBound] != nil
                 ? 1 : range.count
+            // The gap is inserted inside the block, below its first row, so the
+            // block has to grow by the same amount to keep enclosing its content.
+            let extraGap = gappedRangeStarts.contains(range.lowerBound) ? graphicalTopGap : 0
             return CGRect(
                 x: 0,
                 y: CGFloat(visibleRow) * cellHeight + firstOffset - contentPadding,
                 width: 0,
-                height: CGFloat(visibleRowCount) * cellHeight + contentPadding * 2
+                height: CGFloat(visibleRowCount) * cellHeight + contentPadding * 2 + extraGap
             )
         }
 
