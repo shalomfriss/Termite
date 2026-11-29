@@ -2242,15 +2242,6 @@ final class TerminalNSView: NSView,
             xRadius: 8,
             yRadius: 8
         ).fill()
-
-        NSColor.white.withAlphaComponent(0.72).setStroke()
-        let border = NSBezierPath(
-            roundedRect: highlight.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: 7.5,
-            yRadius: 7.5
-        )
-        border.lineWidth = 1
-        border.stroke()
     }
 
     private func drawGraphicalDropTarget(in rect: NSRect) {
