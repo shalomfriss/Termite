@@ -7,28 +7,9 @@ enum GraphicalFileIcon {
     @MainActor
     static func pixels(for kind: GraphicalFileItem.Kind) -> Data {
         if let cached = cache[kind] { return cached }
-        let data = kind == .directory ? directoryPixels() : symbolPixels(for: kind)
+        let data = symbolPixels(for: kind)
         cache[kind] = data
         return data
-    }
-
-    @MainActor
-    private static func directoryPixels() -> Data {
-        // Load PNG via CGDataProvider so row-0 is the top of the image (standard PNG format).
-        // renderCGImage applies a CG coordinate-system flip that is designed for NSImage-sourced
-        // CGImages (where row-0 is at the bottom due to NSImage's flipped coordinate space).
-        // A raw PNG CGImage must NOT be flipped a second time, so we pass flip: false.
-        guard let url = Bundle.module.url(forResource: "FolderIcon", withExtension: "png"),
-              let provider = CGDataProvider(url: url as CFURL),
-              let source = CGImage(
-                pngDataProviderSource: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-              ) else {
-            return symbolPixels(for: .directory)
-        }
-        return renderCGImage(source, inset: 0, flip: false)
     }
 
     @MainActor
