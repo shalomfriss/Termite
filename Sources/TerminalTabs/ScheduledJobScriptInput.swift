@@ -15,6 +15,7 @@ struct ScheduledJobScriptInput: View {
                 }
             }
             .pickerStyle(.segmented)
+            .help("Choose whether to paste a script or run a script file")
 
             if source == .pasted {
                 Picker("Language", selection: $language) {
@@ -23,6 +24,7 @@ struct ScheduledJobScriptInput: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .help("Choose the language of the pasted script")
 
                 ScheduledScriptTextArea(text: $pastedText)
             } else {

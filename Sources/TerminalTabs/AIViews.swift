@@ -228,6 +228,7 @@ struct AIConversationPanel: View {
                     minimumWidth: 110,
                     optionTitle: { $0.title }
                 )
+                .help("Choose the AI provider")
                 Text(settings.connectionMode(for: settings.provider) == .signIn
                      ? "Account"
                      : settings.selectedModel)
@@ -425,7 +426,9 @@ struct AppSettingsView: View {
                                 "Show \(store.tabOrientation.panelName)",
                                 isOn: $store.isTabBarVisible
                             )
+                            .help("Show or hide the \(store.tabOrientation.panelName.lowercased())")
                             Toggle("Autocolor tabs", isOn: $store.autocolorTabs)
+                                .help("Automatically assign a color to each new tab")
                         }
                         .padding(8)
                     }
@@ -442,6 +445,7 @@ struct AppSettingsView: View {
                                     minimumWidth: 150,
                                     optionTitle: { $0.title }
                                 )
+                                .help("Choose the tool used to list directory contents")
                             }
                             Text(store.listingBackend.detail)
                                 .font(.system(size: 10))
@@ -548,6 +552,7 @@ struct AppSettingsView: View {
                     minimumWidth: 150,
                     optionTitle: { $0.title }
                 )
+                .help("Choose whether to sign in or use an API key for \(provider.title)")
             }
 
             if connectionMode.wrappedValue == .signIn {
