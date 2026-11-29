@@ -67,6 +67,7 @@ struct GraphicalKeyboardNavigation {
 final class TerminalNSView: NSView,
     @MainActor QLPreviewPanelDataSource,
     @MainActor QLPreviewPanelDelegate,
+    NSViewToolTipOwner,
     NSDraggingSource {
     static let blockContentPadding: CGFloat = 20
     static let blockSpacing: CGFloat = 10
@@ -209,6 +210,10 @@ final class TerminalNSView: NSView,
     private var blockActionToolTipTags: [NSView.ToolTipTag] = []
     private var linkToolTipTags: [NSView.ToolTipTag] = []
     private var graphicalItemToolTipTags: [NSView.ToolTipTag] = []
+    // Tooltip strings keyed by tag. The view itself is the tooltip owner so
+    // NSToolTipManager never calls respondsToSelector: on a freed temporary
+    // NSString (which crashed in displayToolTip: at EXC_BAD_ACCESS 0x1e).
+    private var toolTipStrings: [NSView.ToolTipTag: String] = [:]
     private var textRunBytes: [UInt8] = []
     private var graphicalTrackingArea: NSTrackingArea?
     private var imageCache: [UInt32: CGImage] = [:]
@@ -1631,10 +1636,9 @@ final class TerminalNSView: NSView,
         hoveredBlockAction = nil
         hoveredLink = nil
         linkActivationCandidate = nil
-        for tag in blockActionToolTipTags { removeToolTip(tag) }
-        for tag in linkToolTipTags { removeToolTip(tag) }
-        blockActionToolTipTags.removeAll(keepingCapacity: true)
-        linkToolTipTags.removeAll(keepingCapacity: true)
+        removeToolTips(&blockActionToolTipTags)
+        removeToolTips(&linkToolTipTags)
+        removeToolTips(&graphicalItemToolTipTags)
     }
 
     static func blockBackgroundRect(
@@ -1949,14 +1953,37 @@ final class TerminalNSView: NSView,
         symbol.stroke()
     }
 
+    // MARK: Tooltip helpers
+
+    /// Register a tooltip owned by the view (not a temporary string) so AppKit's
+    /// deferred `displayToolTip:` never messages a deallocated owner.
+    private func registerToolTip(_ rect: NSRect, _ string: String) -> NSView.ToolTipTag {
+        let tag = addToolTip(rect, owner: self, userData: nil)
+        toolTipStrings[tag] = string
+        return tag
+    }
+
+    private func removeToolTips(_ tags: inout [NSView.ToolTipTag]) {
+        for tag in tags {
+            removeToolTip(tag)
+            toolTipStrings[tag] = nil
+        }
+        tags.removeAll(keepingCapacity: true)
+    }
+
+    nonisolated func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData: UnsafeMutableRawPointer?
+    ) -> String {
+        MainActor.assumeIsolated { toolTipStrings[tag] ?? "" }
+    }
+
     private func refreshBlockActionToolTips() {
-        for tag in blockActionToolTipTags { removeToolTip(tag) }
+        removeToolTips(&blockActionToolTipTags)
         blockActionToolTipTags = blockActionHitTargets.map { target in
-            addToolTip(
-                target.rect,
-                owner: blockActionHelp(for: target) as NSString,
-                userData: nil
-            )
+            registerToolTip(target.rect, blockActionHelp(for: target))
         }
     }
 
@@ -2063,22 +2090,18 @@ final class TerminalNSView: NSView,
     }
 
     private func refreshLinkToolTips() {
-        for tag in linkToolTipTags { removeToolTip(tag) }
+        removeToolTips(&linkToolTipTags)
         linkToolTipTags = linkHitTargets.map { target in
-            addToolTip(
-                target.rect,
-                owner: "Open \(target.url.absoluteString)" as NSString,
-                userData: nil
-            )
+            registerToolTip(target.rect, "Open \(target.url.absoluteString)")
         }
     }
 
     private func refreshGraphicalItemToolTips() {
-        for tag in graphicalItemToolTipTags { removeToolTip(tag) }
+        removeToolTips(&graphicalItemToolTipTags)
         graphicalItemToolTipTags = imageHitTargets.compactMap { target in
             guard let item = session.graphicalItem(for: target.placementID) else { return nil }
             let label = item.name.isEmpty ? item.path : "\(item.name)\n\(item.path)"
-            return addToolTip(target.rect, owner: label as NSString, userData: nil)
+            return registerToolTip(target.rect, label)
         }
     }
 
