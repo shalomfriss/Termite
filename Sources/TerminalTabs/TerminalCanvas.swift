@@ -951,12 +951,19 @@ final class TerminalNSView: NSView,
             return true
         }
         if event.keyCode == 36 || event.keyCode == 76 {
-            guard let selectedGraphicalPlacementID,
-                  let item = session.graphicalItem(for: selectedGraphicalPlacementID)
-            else { return true }
-            session.activateGraphicalItem(item)
-            return true
+            // Enter activates the highlighted item only while one is selected.
+            // Otherwise fall through so the keystroke reaches the shell.
+            if let selectedGraphicalPlacementID,
+               let item = session.graphicalItem(for: selectedGraphicalPlacementID) {
+                session.activateGraphicalItem(item)
+                return true
+            }
         }
+        // Any other key means the user is typing a command, not navigating the
+        // folder grid. Leave graphical keyboard mode so the keystroke (and the
+        // Enter that submits it) go to the shell instead of being swallowed.
+        hasGraphicalKeyboardFocus = false
+        selectedGraphicalPlacementID = nil
         return false
     }
 
