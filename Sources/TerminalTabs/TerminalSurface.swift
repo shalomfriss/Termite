@@ -75,11 +75,8 @@ struct TerminalSurface: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
-            Label(session.workingDirectory, systemImage: "folder.fill")
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(session.workingDirectory)
-
+            // The working directory is shown in the top toolbar; don't duplicate
+            // it here. Keep the bottom bar for block bookmarks and repo tools.
             Spacer(minLength: 12)
 
             TerminalBookmarksMenu(session: session)

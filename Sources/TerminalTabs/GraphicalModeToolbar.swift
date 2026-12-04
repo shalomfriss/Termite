@@ -41,31 +41,45 @@ struct GraphicalModeToolbar: View {
             .animation(.easeOut(duration: 0.10), value: isToggleHovering)
             .help(isEnabled ? "Turn off graphical mode" : "Browse directories graphically")
 
+            Button("Home", systemImage: "house") {
+                session.goHome()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.toolbarIcon)
+            .help("Go to your home directory and clear the screen")
+
+            Button("Toggle AI chat", systemImage: "sparkles") {
+                session.isAIChatVisible.toggle()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.toolbarIcon)
+            .help(session.isAIChatVisible ? "Hide the AI panel" : "Show the AI panel")
+
+            Rectangle()
+                .fill(.white.opacity(0.08))
+                .frame(width: 1, height: 22)
+
+            Image(systemName: "folder.fill")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(TerminalTheme.cyan)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(directoryName)
+                    .font(.callout)
+                    .bold()
+                    .foregroundStyle(TerminalTheme.cyan)
+                    .lineLimit(1)
+                Text(directorySubtitle)
+                    .font(.caption)
+                    .foregroundStyle(TerminalTheme.mutedText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .help(session.workingDirectory)
+
+            Spacer(minLength: 12)
+
             if isEnabled {
-                Rectangle()
-                    .fill(.white.opacity(0.08))
-                    .frame(width: 1, height: 22)
-
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(TerminalTheme.text)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(directoryName)
-                        .font(.callout)
-                        .bold()
-                        .foregroundStyle(TerminalTheme.text)
-                        .lineLimit(1)
-                    Text(directorySubtitle)
-                        .font(.caption)
-                        .foregroundStyle(TerminalTheme.mutedText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .help(session.workingDirectory)
-
-                Spacer(minLength: 12)
-
                 if let count = session.graphicalItemCount {
                     Text("^[\(count) item](inflect: true)")
                         .font(.caption)
@@ -138,12 +152,6 @@ struct GraphicalModeToolbar: View {
                     .help("Show files and folders whose names begin with a period")
 
                 GraphicalViewPicker(selection: $viewMode)
-            } else {
-                Text("Clickable files, native menus, and directory previews")
-                    .font(.callout)
-                    .foregroundStyle(TerminalTheme.mutedText)
-                    .lineLimit(1)
-                Spacer()
             }
         }
         .padding(.horizontal, 9)

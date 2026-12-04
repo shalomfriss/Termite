@@ -2439,6 +2439,18 @@ final class TerminalSession: ObservableObject, Identifiable {
         sendUserInput(Data([0x0C]))
     }
 
+    /// Go to the home directory and clear the screen, like typing `cd`.
+    func goHome() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+            .standardizedFileURL.path
+        if graphicalMode {
+            requestGraphicalNavigation(to: home)
+        } else {
+            sendUserInput(Data("cd\r".utf8))
+            clearTerminalView()
+        }
+    }
+
     func paste(_ value: String) {
         guard !value.isEmpty else { return }
         if isBracketedPasteEnabled {
