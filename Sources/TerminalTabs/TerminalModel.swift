@@ -190,6 +190,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var graphicalStartupTask: Task<Void, Never>?
     private var graphicalNavigationGeneration: UInt = 0
     private var gitBranchDirectory: String?
+    private var gitBranchTask: Task<Void, Never>?
     private let repositoryContextScanner = RepositoryContextScanner()
     private var repositoryContextTask: Task<Void, Never>?
     private var repositoryContextDirectory: String?
@@ -246,6 +247,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         graphicalNavigationTask?.cancel()
         graphicalStartupTask?.cancel()
         repositoryContextTask?.cancel()
+        gitBranchTask?.cancel()
         if let handle { gt_session_destroy(handle) }
     }
 
@@ -317,19 +319,26 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     private func refreshGitBranch(forceBranches: Bool = false) {
-        let branch = Self.gitBranchName(at: workingDirectory)
+        // Run `git` off the main thread. Doing it synchronously here blocked the
+        // UI/input thread every time a prompt appeared or the directory changed
+        // (including graphical navigation), causing visible typing hitches.
+        let directory = workingDirectory
         let directoryChanged = gitBranchDirectory != workingDirectory
-        let shouldRefreshBranches = forceBranches
-            || directoryChanged
-            || branch != gitBranch
-        if branch != gitBranch { gitBranch = branch }
-        if shouldRefreshBranches {
-            let branches = Self.gitLocalBranchNames(at: workingDirectory)
-            if branches != gitBranches { gitBranches = branches }
-            gitBranchDirectory = workingDirectory
-        }
-        if directoryChanged || forceBranches {
-            refreshRepositoryContext(force: forceBranches)
+        gitBranchTask?.cancel()
+        gitBranchTask = Task { @MainActor [weak self] in
+            let branch = await Task.detached { Self.gitBranchName(at: directory) }.value
+            guard !Task.isCancelled, let self, self.workingDirectory == directory else { return }
+            let shouldRefreshBranches = forceBranches || directoryChanged || branch != self.gitBranch
+            if branch != self.gitBranch { self.gitBranch = branch }
+            if shouldRefreshBranches {
+                let branches = await Task.detached { Self.gitLocalBranchNames(at: directory) }.value
+                guard !Task.isCancelled, self.workingDirectory == directory else { return }
+                if branches != self.gitBranches { self.gitBranches = branches }
+                self.gitBranchDirectory = directory
+            }
+            if directoryChanged || forceBranches {
+                self.refreshRepositoryContext(force: forceBranches)
+            }
         }
     }
 
@@ -1236,6 +1245,11 @@ final class TerminalSession: ObservableObject, Identifiable {
         ) else { throw GraphicalOperationError.directoryUnavailable(target) }
         feedTerminalOutput(prompt, handle: handle)
         workingDirectory = target
+        shellWorkingDirectory = target
+        // Graphical navigation changes directory with a concealed `cd`, so the
+        // normal OSC-7 working-directory path that drives git detection is
+        // bypassed. Refresh branch and repository context for the new directory.
+        refreshGitBranch(forceBranches: true)
     }
 
     private func drainShellOutput(handle: OpaquePointer) async throws {
