@@ -2,7 +2,7 @@ import SwiftUI
 
 struct ScheduledJobEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var timing: ScheduledJobTiming
+    let timing: ScheduledJobTiming
     @State private var scheduledAt: Date
     @State private var cronExpression: String
     @State private var scriptSource: ScheduledJobScriptSource
@@ -39,7 +39,7 @@ struct ScheduledJobEditor: View {
         let script = job?.script ?? .pasted("", language: .bash)
         isEditing = job != nil
         self.save = save
-        _timing = State(initialValue: job?.timing ?? initialTiming)
+        timing = job?.timing ?? initialTiming
         _scheduledAt = State(initialValue: job?.scheduledAt ?? .now.addingTimeInterval(300))
         _cronExpression = State(initialValue: job?.cronExpression ?? "0 9 * * 1-5")
         _scriptSource = State(initialValue: script.source)
@@ -54,7 +54,10 @@ struct ScheduledJobEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(isEditing ? "Edit Job or Workflow" : "New Job or Workflow", systemImage: "clock")
+            Label(
+                "\(isEditing ? "Edit" : "New") \(timing.title)",
+                systemImage: timing.systemImage
+            )
                 .font(.title2)
                 .bold()
                 .foregroundStyle(TerminalTheme.text)
@@ -63,13 +66,6 @@ struct ScheduledJobEditor: View {
             Divider()
 
             Form {
-                Picker("Type", selection: $timing) {
-                    ForEach(ScheduledJobTiming.allCases) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-                .pickerStyle(.segmented)
-
                 if timing == .scheduled {
                     DatePicker(
                         "Run at",

@@ -25,12 +25,15 @@ struct ScheduledJobsView: View {
                         .buttonStyle(.airSecondary)
                         .help("Remove finished and failed jobs")
                 }
+                Button("New Workflow", systemImage: "bookmark", action: createWorkflow)
+                    .buttonStyle(.airSecondary)
+                    .help("Save a workflow that runs only when you start it")
                 Button("New Cron Job", systemImage: "repeat", action: createCronJob)
                     .buttonStyle(.airSecondary)
                     .help("Create a recurring job using a cron schedule")
-                Button("New Job", systemImage: "plus", action: createJob)
+                Button("New Scheduled Job", systemImage: "plus", action: createJob)
                     .buttonStyle(.airPrimary)
-                    .help("Create a scheduled job or saved workflow")
+                    .help("Schedule a job to run at a specific time")
             }
             .padding()
 
@@ -93,6 +96,12 @@ struct ScheduledJobsView: View {
     private func createCronJob() {
         editingJob = nil
         newJobTiming = .cron
+        isEditorPresented = true
+    }
+
+    private func createWorkflow() {
+        editingJob = nil
+        newJobTiming = .manual
         isEditorPresented = true
     }
 
