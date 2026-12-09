@@ -14,7 +14,9 @@ struct HighlightedTextView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
-        scrollView.hasHorizontalScroller = true
+        // The preview soft-wraps long lines to the pane width, so the
+        // horizontal scroller is unnecessary.
+        scrollView.hasHorizontalScroller = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
 
@@ -32,16 +34,19 @@ struct HighlightedTextView: NSViewRepresentable {
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = true
-        textView.minSize = .zero
+        // Wrap text to the view width: the text view tracks the scroll view's
+        // width and only grows vertically, so lines reflow as the pane resizes.
+        textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
         )
-        textView.textContainer?.widthTracksTextView = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
+            width: scrollView.contentSize.width,
             height: CGFloat.greatestFiniteMagnitude
         )
         scrollView.documentView = textView
