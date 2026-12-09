@@ -585,9 +585,12 @@ final class AirTests: XCTestCase {
             GraphicalPreviewSizing.clampedWidth(100, containerWidth: 1_000),
             240
         )
+        // The preview can grow to fill the window apart from the resize handle
+        // and a thin uncovered strip of the file list (120 pt), so a large
+        // request widens as far as that allows rather than hitting a fixed cap.
         XCTAssertEqual(
             GraphicalPreviewSizing.clampedWidth(900, containerWidth: 1_000),
-            662
+            862
         )
         XCTAssertEqual(
             GraphicalPreviewSizing.clampedWidth(360, containerWidth: 1_000),
