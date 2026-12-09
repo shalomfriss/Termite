@@ -22,23 +22,38 @@ enum AIConnectionMode: String, CaseIterable, Sendable {
     }
 }
 
+/// A single command the agent ran in the session on the user's behalf, shown as
+/// its own bubble in the conversation so the user can see exactly what executed
+/// and what it produced — the Warp-style transparent command loop.
+struct AgentCommandRecord: Equatable, Sendable {
+    let command: String
+    var output: String
+    var isRunning: Bool
+    var exitCode: Int32?
+}
+
 struct AIChatMessage: Identifiable, Equatable, Sendable {
     enum Role: String, Sendable { case user, assistant }
     let id: UUID
     let role: Role
     let text: String
     let attachments: [AIInputAttachment]
+    /// When non-nil this message represents an agent-run command rather than
+    /// ordinary chat text, and is rendered as a command/result bubble.
+    var command: AgentCommandRecord?
 
     init(
         id: UUID = UUID(),
         role: Role,
         text: String,
-        attachments: [AIInputAttachment] = []
+        attachments: [AIInputAttachment] = [],
+        command: AgentCommandRecord? = nil
     ) {
         self.id = id
         self.role = role
         self.text = text
         self.attachments = attachments
+        self.command = command
     }
 
     var requestContent: String {
@@ -184,6 +199,15 @@ final class AISettings: ObservableObject {
 }
 
 enum AIClient {
+    /// Executes a shell command on the user's behalf and returns its combined
+    /// output. Supplied by the session so the agent runs commands in the real
+    /// working directory.
+    typealias CommandRunner = @Sendable (String) async -> String
+
+    /// Hard cap on how many commands the agent may run in a single turn before
+    /// it must produce a final answer. Keeps a misbehaving loop bounded.
+    private static let maxAgentIterations = 12
+
     static func send(
         provider: AIProvider,
         connectionMode: AIConnectionMode,
@@ -191,7 +215,8 @@ enum AIClient {
         apiKey: String,
         messages: [AIChatMessage],
         workingDirectory: String,
-        systemPrompt: String = ""
+        systemPrompt: String = "",
+        runCommand: CommandRunner? = nil
     ) async throws -> String {
         if connectionMode == .signIn {
             return try await CLIRunner.shared.ask(
@@ -203,13 +228,35 @@ enum AIClient {
         }
         switch provider {
         case .openAI:
+            if let runCommand {
+                return try await sendOpenAIAgentic(
+                    model: model, apiKey: apiKey, messages: messages,
+                    systemPrompt: systemPrompt, runCommand: runCommand
+                )
+            }
             return try await sendOpenAI(model: model, apiKey: apiKey,
                                         messages: messages, systemPrompt: systemPrompt)
         case .anthropic:
+            if let runCommand {
+                return try await sendAnthropicAgentic(
+                    model: model, apiKey: apiKey, messages: messages,
+                    systemPrompt: systemPrompt, runCommand: runCommand
+                )
+            }
             return try await sendAnthropic(model: model, apiKey: apiKey,
                                            messages: messages, systemPrompt: systemPrompt)
         }
     }
+
+    /// Shared JSON Schema describing the single `run_command` tool exposed to
+    /// the model in agent mode.
+    private static let runCommandDescription = """
+    Run a shell command in the user's current terminal working directory and \
+    return its combined stdout and stderr plus the exit code. Use this to \
+    inspect the environment, reproduce the user's problem, and verify a fix \
+    before explaining it. Prefer read-only diagnostics; only make changes the \
+    user has asked for.
+    """
 
     private static func sendOpenAI(
         model: String, apiKey: String,
@@ -256,6 +303,173 @@ enum AIClient {
         let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
         guard !text.isEmpty else { throw AIError.invalidResponse }
         return text
+    }
+
+    // MARK: - Agentic (tool-use) loops
+
+    private static func anthropicRequest(apiKey: String, body: [String: Any]) throws -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        request.httpMethod = "POST"
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    private static func sendAnthropicAgentic(
+        model: String, apiKey: String,
+        messages: [AIChatMessage], systemPrompt: String,
+        runCommand: CommandRunner
+    ) async throws -> String {
+        var conversation: [[String: Any]] = messages.map {
+            ["role": $0.role.rawValue, "content": $0.requestContent]
+        }
+        let tools: [[String: Any]] = [[
+            "name": "run_command",
+            "description": runCommandDescription,
+            "input_schema": [
+                "type": "object",
+                "properties": [
+                    "command": [
+                        "type": "string",
+                        "description": "The shell command to execute.",
+                    ],
+                ],
+                "required": ["command"],
+            ],
+        ]]
+
+        var finalText = ""
+        for _ in 0..<maxAgentIterations {
+            try Task.checkCancellation()
+            var body: [String: Any] = [
+                "model": model,
+                "max_tokens": 4096,
+                "messages": conversation,
+                "tools": tools,
+            ]
+            if !systemPrompt.isEmpty { body["system"] = systemPrompt }
+            let data = try await perform(anthropicRequest(apiKey: apiKey, body: body))
+            let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let content = root?["content"] as? [[String: Any]] ?? []
+            let stopReason = root?["stop_reason"] as? String
+
+            let text = content
+                .filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }
+                .joined(separator: "\n")
+            if !text.isEmpty {
+                finalText += finalText.isEmpty ? text : "\n\n" + text
+            }
+
+            guard stopReason == "tool_use" else { break }
+
+            // Echo the assistant turn (text + tool_use blocks) verbatim so the
+            // next request carries the exact tool_use ids the API expects.
+            conversation.append(["role": "assistant", "content": content])
+            var toolResults: [[String: Any]] = []
+            for block in content where block["type"] as? String == "tool_use" {
+                try Task.checkCancellation()
+                let id = block["id"] as? String ?? ""
+                let input = block["input"] as? [String: Any] ?? [:]
+                let command = (input["command"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let output = command.isEmpty
+                    ? "No command provided."
+                    : await runCommand(command)
+                toolResults.append([
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "content": output,
+                ])
+            }
+            conversation.append(["role": "user", "content": toolResults])
+        }
+
+        guard !finalText.isEmpty else { throw AIError.invalidResponse }
+        return finalText
+    }
+
+    private static func sendOpenAIAgentic(
+        model: String, apiKey: String,
+        messages: [AIChatMessage], systemPrompt: String,
+        runCommand: CommandRunner
+    ) async throws -> String {
+        var input: [[String: Any]] = messages.map {
+            ["role": $0.role.rawValue, "content": $0.requestContent]
+        }
+        let tools: [[String: Any]] = [[
+            "type": "function",
+            "name": "run_command",
+            "description": runCommandDescription,
+            "parameters": [
+                "type": "object",
+                "properties": [
+                    "command": [
+                        "type": "string",
+                        "description": "The shell command to execute.",
+                    ],
+                ],
+                "required": ["command"],
+            ],
+        ]]
+
+        var finalText = ""
+        for _ in 0..<maxAgentIterations {
+            try Task.checkCancellation()
+            var body: [String: Any] = [
+                "model": model,
+                "input": input,
+                "tools": tools,
+            ]
+            if !systemPrompt.isEmpty { body["instructions"] = systemPrompt }
+            var request = URLRequest(url: URL(string: "https://api.openai.com/v1/responses")!)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let data = try await perform(request)
+            let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let output = root?["output"] as? [[String: Any]] ?? []
+
+            let text = output
+                .filter { $0["type"] as? String == "message" }
+                .flatMap { $0["content"] as? [[String: Any]] ?? [] }
+                .compactMap { $0["text"] as? String }
+                .joined(separator: "\n")
+            if !text.isEmpty {
+                finalText += finalText.isEmpty ? text : "\n\n" + text
+            }
+
+            let calls = output.filter { $0["type"] as? String == "function_call" }
+            guard !calls.isEmpty else { break }
+
+            // Carry the model's function_call items forward, then append each
+            // result so the next request can resolve the open calls.
+            input.append(contentsOf: output)
+            for call in calls {
+                try Task.checkCancellation()
+                let callID = call["call_id"] as? String ?? ""
+                let arguments = call["arguments"] as? String ?? "{}"
+                let parsed = (try? JSONSerialization.jsonObject(
+                    with: Data(arguments.utf8)
+                )) as? [String: Any]
+                let command = ((parsed?["command"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = command.isEmpty
+                    ? "No command provided."
+                    : await runCommand(command)
+                input.append([
+                    "type": "function_call_output",
+                    "call_id": callID,
+                    "output": result,
+                ])
+            }
+        }
+
+        guard !finalText.isEmpty else { throw AIError.invalidResponse }
+        return finalText
     }
 
     private static func perform(_ request: URLRequest) async throws -> Data {
