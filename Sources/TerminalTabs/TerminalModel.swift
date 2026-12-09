@@ -661,7 +661,12 @@ final class TerminalSession: ObservableObject, Identifiable {
                 workingDirectory: workingDirectory
             ) {
                 let renderedListing = if graphicalMode {
-                    renderInlineFileListing(command: command, request: request, handle: handle)
+                    renderInlineFileListing(
+                        command: command,
+                        request: request,
+                        handle: handle,
+                        clearScreen: true
+                    )
                 } else {
                     renderFileListing(command: command, request: request, handle: handle)
                 }
@@ -1516,7 +1521,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         command: String?,
         request: FileListingRequest,
         handle: OpaquePointer,
-        clearShellInput: Bool = true
+        clearShellInput: Bool = true,
+        clearScreen: Bool = false
     ) -> Bool {
         let backendListing: GraphicalDirectoryListing? = switch listingBackend {
         case .eza:
@@ -1575,6 +1581,12 @@ final class TerminalSession: ObservableObject, Identifiable {
 
         var output = Data()
         func append(_ value: String) { output.append(contentsOf: value.utf8) }
+        // Replace the whole screen before drawing the new listing so a manually
+        // typed listing command (ls, ll, eza, …) refreshes the single folder
+        // view in place instead of stacking another folder display below the
+        // last one. Navigation and the in-place refresh path clear the screen
+        // themselves, so they leave this off to protect their semantic sentinel.
+        if clearScreen { append("\r\u{1B}[2J\u{1B}[H") }
         // Delete every existing Kitty image/placement before transmitting the
         // new listing. Clearing the screen cells (CSI 2J) does not remove image
         // placements, so without this each navigation stacks another folder
