@@ -806,7 +806,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             at: destination,
             withIntermediateDirectories: false
         )
-        showCurrentDirectoryGraphically()
+        Task { await showCurrentDirectoryGraphically() }
         return destination
     }
 
@@ -930,7 +930,7 @@ final class TerminalSession: ObservableObject, Identifiable {
             fileURLWithPath: workingDirectory,
             isDirectory: true
         ).standardizedFileURL.path, graphicalMode {
-            showCurrentDirectoryGraphically()
+            Task { await showCurrentDirectoryGraphically() }
         }
         return copiedAny
     }
@@ -971,7 +971,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                 return false
             }
         }
-        showCurrentDirectoryGraphically()
+        Task { await showCurrentDirectoryGraphically() }
         return true
     }
 
@@ -1038,7 +1038,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                 }
                 guard stableChecks >= 4,
                       Self.looksLikeShellPrompt(prompt) || attempt >= 70 else { continue }
-                if self.showCurrentDirectoryGraphically(preservingPrompt: prompt) {
+                if await self.showCurrentDirectoryGraphically(preservingPrompt: prompt) {
                     self.graphicalStartupTask = nil
                     return
                 }
@@ -1050,51 +1050,66 @@ final class TerminalSession: ObservableObject, Identifiable {
     func setGraphicalViewMode(_ mode: GraphicalViewMode, refresh: Bool = true) {
         guard graphicalViewMode != mode else { return }
         graphicalViewMode = mode
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setGraphicalShowsHiddenFiles(_ enabled: Bool, refresh: Bool = true) {
         guard graphicalShowsHiddenFiles != enabled else { return }
         graphicalShowsHiddenFiles = enabled
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setGraphicalSortOption(_ option: GraphicalSortOption, refresh: Bool = true) {
         guard graphicalSortOption != option else { return }
         graphicalSortOption = option
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setGraphicalGroupOption(_ option: GraphicalGroupOption, refresh: Bool = true) {
         guard graphicalGroupOption != option else { return }
         graphicalGroupOption = option
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setGraphicalSortDirection(_ direction: GraphicalSortDirection, refresh: Bool = true) {
         guard graphicalSortDirection != direction else { return }
         graphicalSortDirection = direction
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setGraphicalFoldersFirst(_ enabled: Bool, refresh: Bool = true) {
         guard graphicalFoldersFirst != enabled else { return }
         graphicalFoldersFirst = enabled
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     func setListingBackend(_ backend: ListingBackend, refresh: Bool = true) {
         guard listingBackend != backend else { return }
         listingBackend = backend
-        if refresh, graphicalMode { showCurrentDirectoryGraphically() }
+        if refresh, graphicalMode { Task { await showCurrentDirectoryGraphically() } }
     }
 
     @discardableResult
-    func showCurrentDirectoryGraphically(preservingPrompt capturedPrompt: String? = nil) -> Bool {
+    func showCurrentDirectoryGraphically(preservingPrompt capturedPrompt: String? = nil) async -> Bool {
         guard graphicalMode,
               !isGraphicalNavigationInProgress,
               let handle,
               let prompt = capturedPrompt ?? visiblePromptText(handle: handle) else { return false }
+        let request = FileListingRequest(
+            path: workingDirectory,
+            showsHidden: graphicalShowsHiddenFiles,
+            detailed: false
+        )
+        // Load the directory off the main thread first so enumerating a large
+        // or slow folder doesn't freeze the UI, then do the VT writes in one
+        // contiguous block on the main actor.
+        let backend = listingBackend
+        let listing = await Task.detached {
+            Self.loadRawGraphicalListing(request: request, backend: backend)
+        }.value
+        guard graphicalMode,
+              !isGraphicalNavigationInProgress,
+              let handle = self.handle else { return false }
         setGraphicalPreviewItem(nil)
         // Preserve the shell's existing idle prompt instead of submitting a
         // blank command, which would make the shell emit a second prompt.
@@ -1102,13 +1117,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         usleep(8_000)
         if gt_session_poll(handle) { refreshFrame() }
         feedTerminalOutput("\r\u{1B}[2J\u{1B}[H", handle: handle)
-        let request = FileListingRequest(
-            path: workingDirectory,
-            showsHidden: graphicalShowsHiddenFiles,
-            detailed: false
-        )
         if renderInlineFileListing(command: nil, request: request, handle: handle,
-                                   clearShellInput: false) {
+                                   clearShellInput: false, precomputedRawListing: listing) {
             feedTerminalOutput(prompt, handle: handle)
             return true
         }
@@ -1250,11 +1260,19 @@ final class TerminalSession: ObservableObject, Identifiable {
             showsHidden: graphicalShowsHiddenFiles,
             detailed: false
         )
+        // Enumerate the destination off the main thread so large folders don't
+        // stall the UI mid-navigation.
+        let backend = listingBackend
+        let listing = await Task.detached {
+            Self.loadRawGraphicalListing(request: request, backend: backend)
+        }.value
+        try Task.checkCancellation()
         guard renderInlineFileListing(
             command: nil,
             request: request,
             handle: handle,
-            clearShellInput: false
+            clearShellInput: false,
+            precomputedRawListing: listing
         ) else { throw GraphicalOperationError.directoryUnavailable(target) }
         feedTerminalOutput(prompt, handle: handle)
         workingDirectory = target
@@ -1525,20 +1543,37 @@ final class TerminalSession: ObservableObject, Identifiable {
         return words
     }
 
+    /// Loads the raw directory listing for `request`. This spawns the eza/lstr
+    /// subprocess (or enumerates with FileManager), which can be slow for large
+    /// directories or slow volumes, so it is `nonisolated` and must be run off
+    /// the main thread via `Task.detached` — running it on the main actor
+    /// freezes rendering and input while navigating.
+    nonisolated static func loadRawGraphicalListing(
+        request: FileListingRequest,
+        backend: ListingBackend
+    ) -> GraphicalDirectoryListing {
+        let backendListing: GraphicalDirectoryListing? = switch backend {
+        case .eza:
+            ezaDirectoryListing(at: request.path, showsHidden: request.showsHidden)
+        case .lstr:
+            lstrDirectoryListing(at: request.path, showsHidden: request.showsHidden)
+        }
+        return backendListing ?? directoryListing(at: request.path)
+    }
+
     private func renderInlineFileListing(
         command: String?,
         request: FileListingRequest,
         handle: OpaquePointer,
         clearShellInput: Bool = true,
-        clearScreen: Bool = false
+        clearScreen: Bool = false,
+        precomputedRawListing: GraphicalDirectoryListing? = nil
     ) -> Bool {
-        let backendListing: GraphicalDirectoryListing? = switch listingBackend {
-        case .eza:
-            Self.ezaDirectoryListing(at: request.path, showsHidden: request.showsHidden)
-        case .lstr:
-            Self.lstrDirectoryListing(at: request.path, showsHidden: request.showsHidden)
-        }
-        let listing = backendListing ?? Self.directoryListing(at: request.path)
+        // Prefer a listing loaded off the main thread by the caller. Only fall
+        // back to loading inline (which blocks the main thread) when none was
+        // supplied.
+        let listing = precomputedRawListing
+            ?? Self.loadRawGraphicalListing(request: request, backend: listingBackend)
         guard listing.error == nil else {
             currentGraphicalListing = nil
             return false

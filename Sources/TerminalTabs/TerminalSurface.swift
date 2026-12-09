@@ -62,7 +62,7 @@ struct TerminalSurface: View {
             guard !presented else { return }
             Task {
                 try? await Task.sleep(for: .milliseconds(260))
-                session.showCurrentDirectoryGraphically()
+                await session.showCurrentDirectoryGraphically()
             }
         }
     }

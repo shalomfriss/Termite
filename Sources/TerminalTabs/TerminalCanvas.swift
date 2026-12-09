@@ -2820,7 +2820,7 @@ final class TerminalNSView: NSView,
             guard response == .alertFirstButtonReturn, let self else { return }
             do {
                 _ = try GraphicalFileOperations.rename(source, to: field.stringValue)
-                self.session.showCurrentDirectoryGraphically()
+                Task { await self.session.showCurrentDirectoryGraphically() }
             } catch {
                 self.presentOperationError(error)
             }
@@ -2834,7 +2834,7 @@ final class TerminalNSView: NSView,
             do {
                 try await TerminalSession.ensureUbiquitousItemIsAvailable(at: source)
                 _ = try await GraphicalFileOperations.compress(source)
-                self?.session.showCurrentDirectoryGraphically()
+                await self?.session.showCurrentDirectoryGraphically()
             } catch {
                 self?.presentOperationError(error)
             }
@@ -2848,7 +2848,7 @@ final class TerminalNSView: NSView,
             do {
                 try await TerminalSession.ensureUbiquitousItemIsAvailable(at: source)
                 _ = try await NSWorkspace.shared.duplicate([source])
-                self?.session.showCurrentDirectoryGraphically()
+                await self?.session.showCurrentDirectoryGraphically()
             } catch {
                 self?.presentOperationError(error)
             }
@@ -2879,7 +2879,7 @@ final class TerminalNSView: NSView,
         Task { @MainActor [weak self] in
             do {
                 _ = try await NSWorkspace.shared.recycle([source])
-                self?.session.showCurrentDirectoryGraphically()
+                await self?.session.showCurrentDirectoryGraphically()
             } catch {
                 self?.presentOperationError(error)
             }
