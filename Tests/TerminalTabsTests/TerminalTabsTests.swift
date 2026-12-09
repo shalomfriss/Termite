@@ -2756,4 +2756,83 @@ final class AirTests: XCTestCase {
         }
     }
 
+    // MARK: - Agent command execution
+
+    func testRunShellCommandCapturesOutputAndExitCode() async throws {
+        let success = await TerminalSession.runShellCommand(
+            "printf 'hello-agent'",
+            workingDirectory: NSTemporaryDirectory()
+        )
+        XCTAssertEqual(success.status, 0)
+        XCTAssertTrue(success.output.contains("hello-agent"))
+
+        let failure = await TerminalSession.runShellCommand(
+            "exit 3",
+            workingDirectory: NSTemporaryDirectory()
+        )
+        XCTAssertEqual(failure.status, 3)
+    }
+
+    func testRunShellCommandCapturesStandardError() async throws {
+        let result = await TerminalSession.runShellCommand(
+            "printf 'oops' 1>&2",
+            workingDirectory: NSTemporaryDirectory()
+        )
+        XCTAssertTrue(result.output.contains("oops"))
+    }
+
+    func testRunShellCommandRunsInWorkingDirectory() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("agent-cwd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let result = await TerminalSession.runShellCommand(
+            "pwd -P",
+            workingDirectory: directory.path
+        )
+        let expected = directory.resolvingSymlinksInPath().path
+        XCTAssertTrue(
+            result.output.contains(expected),
+            "expected pwd output to contain \(expected), got \(result.output)"
+        )
+    }
+
+    func testRunShellCommandTimesOutRunawayCommand() async throws {
+        let start = Date()
+        let result = await TerminalSession.runShellCommand(
+            "sleep 30",
+            workingDirectory: NSTemporaryDirectory(),
+            timeout: 1
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+        XCTAssertNotEqual(result.status, 0)
+    }
+
+    func testTruncateForModelCapsLongOutput() {
+        let short = TerminalSession.truncateForModel("  short  ")
+        XCTAssertEqual(short, "short")
+
+        let long = String(repeating: "x", count: 20_000)
+        let capped = TerminalSession.truncateForModel(long, limit: 100)
+        XCTAssertTrue(capped.count < long.count)
+        XCTAssertTrue(capped.hasSuffix("[output truncated]"))
+    }
+
+    @MainActor
+    func testRunAgentCommandAddsResolvedCommandBubble() async throws {
+        let session = TerminalSession(cols: 40, rows: 10)
+        let before = session.aiMessages.count
+        let transcript = await session.runAgentCommand("printf 'agent-bubble'")
+
+        XCTAssertEqual(session.aiMessages.count, before + 1)
+        let bubble = try XCTUnwrap(session.aiMessages.last?.command)
+        XCTAssertEqual(bubble.command, "printf 'agent-bubble'")
+        XCTAssertFalse(bubble.isRunning)
+        XCTAssertEqual(bubble.exitCode, 0)
+        XCTAssertTrue(bubble.output.contains("agent-bubble"))
+        XCTAssertTrue(transcript.contains("agent-bubble"))
+        XCTAssertTrue(transcript.contains("Exit code: 0"))
+    }
+
 }
