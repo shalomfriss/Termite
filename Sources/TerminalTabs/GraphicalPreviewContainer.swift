@@ -5,7 +5,8 @@ struct GraphicalPreviewContainer: View {
 
     let containerWidth: CGFloat
     let item: GraphicalFileItem
-    let collapse: () -> Void
+    let toggleFullScreen: () -> Void
+    let minimize: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -14,8 +15,13 @@ struct GraphicalPreviewContainer: View {
                 containerWidth: containerWidth
             )
 
-            GraphicalFilePreviewPane(item: item, close: collapse)
-                .frame(width: effectiveWidth)
+            GraphicalFilePreviewPane(
+                item: item,
+                isFullScreen: false,
+                toggleFullScreen: toggleFullScreen,
+                minimize: minimize
+            )
+            .frame(width: effectiveWidth)
         }
     }
 

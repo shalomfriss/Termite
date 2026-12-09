@@ -7,6 +7,7 @@ struct TerminalSurface: View {
 
     @State private var graphicalPreviewWidth = GraphicalPreviewSizing.defaultWidth
     @State private var isGraphicalPreviewPresented = false
+    @State private var isGraphicalPreviewFullScreen = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,15 +22,30 @@ struct TerminalSurface: View {
                     if store.graphicalMode,
                        isGraphicalPreviewPresented,
                        let item = session.graphicalPreviewItem {
-                        GraphicalPreviewContainer(
-                            width: $graphicalPreviewWidth,
-                            containerWidth: geometry.size.width,
-                            item: item,
-                            collapse: collapseGraphicalPreview
-                        )
-                        .opacity(store.graphicalPreviewOpacity)
-                        .shadow(color: .black.opacity(0.32), radius: 16, x: -6)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        if isGraphicalPreviewFullScreen {
+                            // Full-screen editing: the preview covers the whole
+                            // window at full opacity so it reads like an editor.
+                            GraphicalFilePreviewPane(
+                                item: item,
+                                isFullScreen: true,
+                                toggleFullScreen: toggleGraphicalPreviewFullScreen,
+                                minimize: collapseGraphicalPreview
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(TerminalTheme.surface)
+                            .transition(.opacity)
+                        } else {
+                            GraphicalPreviewContainer(
+                                width: $graphicalPreviewWidth,
+                                containerWidth: geometry.size.width,
+                                item: item,
+                                toggleFullScreen: toggleGraphicalPreviewFullScreen,
+                                minimize: collapseGraphicalPreview
+                            )
+                            .opacity(store.graphicalPreviewOpacity)
+                            .shadow(color: .black.opacity(0.32), radius: 16, x: -6)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
 
                     if store.graphicalMode,
@@ -43,6 +59,7 @@ struct TerminalSurface: View {
                     }
                 }
                 .animation(.smooth(duration: 0.2), value: isGraphicalPreviewPresented)
+                .animation(.smooth(duration: 0.2), value: isGraphicalPreviewFullScreen)
             }
 
             statusBar
@@ -55,6 +72,7 @@ struct TerminalSurface: View {
         .onChange(of: store.graphicalMode) { _, isEnabled in
             if !isEnabled {
                 isGraphicalPreviewPresented = false
+                isGraphicalPreviewFullScreen = false
                 session.sendUserInput(Data("clear && ls\n".utf8))
             }
         }
@@ -70,6 +88,13 @@ struct TerminalSurface: View {
     private func collapseGraphicalPreview() {
         withAnimation(.smooth(duration: 0.2)) {
             isGraphicalPreviewPresented = false
+            isGraphicalPreviewFullScreen = false
+        }
+    }
+
+    private func toggleGraphicalPreviewFullScreen() {
+        withAnimation(.smooth(duration: 0.2)) {
+            isGraphicalPreviewFullScreen.toggle()
         }
     }
 

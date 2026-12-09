@@ -2,7 +2,9 @@ import SwiftUI
 
 struct GraphicalFilePreviewPane: View {
     let item: GraphicalFileItem
-    let close: () -> Void
+    var isFullScreen: Bool = false
+    var toggleFullScreen: () -> Void = {}
+    let minimize: () -> Void
 
     @State private var isAvailable = false
     @State private var errorMessage: String?
@@ -45,12 +47,27 @@ struct GraphicalFilePreviewPane: View {
 
                 Spacer(minLength: 8)
 
-                Button("Collapse Preview", systemImage: "chevron.right", action: close)
+                Button(
+                    isFullScreen ? "Exit Full Screen" : "Full Screen",
+                    systemImage: isFullScreen
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    action: toggleFullScreen
+                )
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+                .help(isFullScreen
+                    ? "Shrink the preview back to the docked size"
+                    : "Expand the preview to fill the window")
+
+                Button("Minimize Preview", systemImage: "minus", action: minimize)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .frame(width: 28, height: 28)
                     .contentShape(.rect)
-                    .help("Collapse preview")
+                    .help("Minimize preview")
             }
             .padding(10)
 
