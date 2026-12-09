@@ -124,6 +124,76 @@ struct AICodeBlockView: View {
     }
 }
 
+// MARK: - Agent command view
+
+/// Renders a command the agent ran in the session, with its live status and
+/// captured output — the transparent record of what the assistant executed.
+struct AIAgentCommandView: View {
+    let record: AgentCommandRecord
+    @State private var isExpanded = true
+
+    private var statusColor: Color {
+        if record.isRunning { return TerminalTheme.cyanMuted }
+        return (record.exitCode ?? 0) == 0 ? .green : .red
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(statusColor)
+                Text(record.command)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(TerminalTheme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                if record.isRunning {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text("exit \(record.exitCode ?? 0)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(statusColor)
+                    if !record.output.isEmpty {
+                        Button {
+                            isExpanded.toggle()
+                        } label: {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help(isExpanded ? "Hide output" : "Show output")
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.22))
+
+            if isExpanded, !record.output.isEmpty {
+                Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(record.output)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .foregroundStyle(TerminalTheme.text)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .background(TerminalTheme.canvas)
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(statusColor.opacity(0.3), lineWidth: 1)
+        }
+    }
+}
+
 // MARK: - Message view
 
 private struct AIMessageView: View {
@@ -131,7 +201,9 @@ private struct AIMessageView: View {
     let runCommand: ((String) -> Void)?
 
     var body: some View {
-        if message.role == .user {
+        if let command = message.command {
+            AIAgentCommandView(record: command)
+        } else if message.role == .user {
             userBubble
         } else {
             assistantBubble
@@ -201,6 +273,15 @@ struct AIConversationPanel: View {
     @ObservedObject var settings: AISettings
     @State private var isDropTargeted = false
 
+    private var agentModeHelp: String {
+        if settings.connectionMode(for: settings.provider) != .apiKey {
+            return "Agent mode runs commands for you — available in API-key mode"
+        }
+        return session.aiAgentModeEnabled
+            ? "Agent mode on: the assistant can run commands and read their output"
+            : "Agent mode off: the assistant only suggests commands"
+    }
+
     private var runCommand: (String) -> Void {
         { code in
             let trimmed = code.trimmingCharacters(in: .newlines)
@@ -236,6 +317,16 @@ struct AIConversationPanel: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer()
+                Button {
+                    session.aiAgentModeEnabled.toggle()
+                } label: {
+                    Image(systemName: session.aiAgentModeEnabled
+                          ? "bolt.fill" : "bolt.slash")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.toolbarIcon)
+                .foregroundStyle(session.aiAgentModeEnabled ? TerminalTheme.cyan : .secondary)
+                .help(agentModeHelp)
                 Button("Clear", systemImage: "trash", action: session.clearAIConversation)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.toolbarIcon)
