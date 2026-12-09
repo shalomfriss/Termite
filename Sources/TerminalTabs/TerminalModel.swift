@@ -139,6 +139,14 @@ final class TerminalSession: ObservableObject, Identifiable {
     @Published var aiAttachments: [AIInputAttachment] = []
     @Published var isAIResponding = false
     @Published var aiError: String?
+    /// When enabled (API-key mode only) the assistant can run shell commands in
+    /// this session and read their output, iterating like an agent. Persisted
+    /// so the choice survives across launches.
+    @Published var aiAgentModeEnabled: Bool = UserDefaults.standard.object(
+        forKey: "aiAgentModeEnabled"
+    ) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(aiAgentModeEnabled, forKey: "aiAgentModeEnabled") }
+    }
     private var aiTask: Task<Void, Never>?
     @Published var graphicalMode = false
     @Published private(set) var isGraphicalNavigationInProgress = false
@@ -2656,16 +2664,49 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiAttachments.removeAll()
         aiError = nil
         isAIResponding = true
-        let history = aiMessages
+        // Exclude the synthetic agent command bubbles from the provider
+        // conversation. They are UI artifacts that would otherwise produce
+        // consecutive assistant turns (which Anthropic rejects); the model
+        // already saw their output via tool results during the turn that ran
+        // them, and can re-run anything it still needs on a later turn.
+        let history = aiMessages.filter { $0.command == nil }
         let model = settings.selectedModel
         let wd = workingDirectory
-        let systemPrompt = """
-        You are an AI assistant embedded in a macOS terminal emulator. \
-        Help with shell commands, scripting, debugging, and terminal workflows. \
-        Always format shell commands in fenced code blocks with the language tag \
-        (e.g. ```bash). Keep responses concise and practical. \
-        Current working directory: \(wd)
-        """
+        // Agent mode runs real commands, which only works in API-key mode where
+        // we drive the request/tool loop ourselves.
+        let agentEnabled = aiAgentModeEnabled && connectionMode == .apiKey
+        let systemPrompt: String
+        if agentEnabled {
+            systemPrompt = """
+            You are an agentic AI assistant embedded in a macOS terminal \
+            emulator. You can run shell commands in the user's session with the \
+            run_command tool and read their output. When a question needs facts \
+            about the environment — versions, file contents, git state, why a \
+            command failed — run the commands to find out instead of guessing, \
+            then act on what you observe. Prefer safe, read-only diagnostics; \
+            only change files or state the user has asked you to change, and \
+            explain anything risky before doing it. When done, give a concise, \
+            practical answer and format any shell commands in fenced code \
+            blocks with a language tag (e.g. ```bash). \
+            Current working directory: \(wd)
+            """
+        } else {
+            systemPrompt = """
+            You are an AI assistant embedded in a macOS terminal emulator. \
+            Help with shell commands, scripting, debugging, and terminal workflows. \
+            Always format shell commands in fenced code blocks with the language tag \
+            (e.g. ```bash). Keep responses concise and practical. \
+            Current working directory: \(wd)
+            """
+        }
+
+        var runner: AIClient.CommandRunner?
+        if agentEnabled {
+            runner = { [weak self] command in
+                guard let self else { return "The terminal session is no longer available." }
+                return await self.runAgentCommand(command)
+            }
+        }
 
         aiTask = Task { [weak self] in
             do {
@@ -2676,7 +2717,8 @@ final class TerminalSession: ObservableObject, Identifiable {
                     apiKey: apiKey,
                     messages: history,
                     workingDirectory: wd,
-                    systemPrompt: systemPrompt
+                    systemPrompt: systemPrompt,
+                    runCommand: runner
                 )
                 guard let self, !Task.isCancelled else { return }
                 self.aiMessages.append(AIChatMessage(role: .assistant, text: answer))
@@ -2695,6 +2737,102 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiTask?.cancel()
         aiTask = nil
         isAIResponding = false
+    }
+
+    /// Runs a command the agent requested, surfaces it live in the conversation
+    /// as a command/result bubble, and returns a compact transcript for the
+    /// model. Commands execute through the user's login shell in this session's
+    /// working directory so they see the same environment and cwd.
+    func runAgentCommand(_ command: String) async -> String {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "No command provided." }
+
+        let id = UUID()
+        aiMessages.append(AIChatMessage(
+            id: id,
+            role: .assistant,
+            text: trimmed,
+            command: AgentCommandRecord(
+                command: trimmed,
+                output: "",
+                isRunning: true,
+                exitCode: nil
+            )
+        ))
+
+        let result = await Self.runShellCommand(trimmed, workingDirectory: workingDirectory)
+        let output = Self.truncateForModel(result.output)
+        let displayedOutput = output.isEmpty ? "(no output)" : output
+
+        if let index = aiMessages.firstIndex(where: { $0.id == id }) {
+            aiMessages[index] = AIChatMessage(
+                id: id,
+                role: .assistant,
+                text: "Ran `\(trimmed)` (exit \(result.status)):\n\(displayedOutput)",
+                command: AgentCommandRecord(
+                    command: trimmed,
+                    output: displayedOutput,
+                    isRunning: false,
+                    exitCode: result.status
+                )
+            )
+        }
+
+        return "Exit code: \(result.status)\nOutput:\n\(displayedOutput)"
+    }
+
+    /// Executes `command` via the user's login shell in `workingDirectory`,
+    /// returning the combined stdout/stderr and exit status. A watchdog
+    /// terminates runaway commands so the agent loop can't hang.
+    nonisolated static func runShellCommand(
+        _ command: String,
+        workingDirectory: String,
+        timeout: TimeInterval = 30
+    ) async -> (status: Int32, output: String) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+                process.executableURL = URL(fileURLWithPath: shell)
+                process.arguments = ["-lc", command]
+                if FileManager.default.fileExists(atPath: workingDirectory) {
+                    process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
+                }
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                process.standardInput = FileHandle.nullDevice
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(
+                        returning: (-1, "Failed to start command: \(error.localizedDescription)")
+                    )
+                    return
+                }
+                let watchdog = DispatchWorkItem {
+                    if process.isRunning { process.terminate() }
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+                // readDataToEndOfFile blocks until the pipe reaches EOF, which
+                // happens when the process exits (or the watchdog kills it), so
+                // there is no pipe-buffer deadlock for large output.
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                watchdog.cancel()
+                continuation.resume(
+                    returning: (process.terminationStatus, String(decoding: data, as: UTF8.self))
+                )
+            }
+        }
+    }
+
+    /// Caps command output fed back to the model so a single noisy command
+    /// can't blow the context window.
+    nonisolated static func truncateForModel(_ text: String, limit: Int = 12_000) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        return String(trimmed.prefix(limit)) + "\n…[output truncated]"
     }
 
     func clearAIConversation() {
