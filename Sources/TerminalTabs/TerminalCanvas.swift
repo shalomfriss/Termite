@@ -1113,39 +1113,39 @@ final class TerminalNSView: NSView,
                 rowLeadingOffsets[row] = Self.blockContentLeadingOffset
             }
         }
-        let blockFill = Self.blockColor
-        let blockBorder = NSColor.white.withAlphaComponent(0.085)
+        // Blocks are separated by a single 1 px horizontal rule rather than
+        // drawn as cards. A selected block (AI attach) keeps a subtle fill so
+        // the selection stays visible.
+        let separatorColor = NSColor.white.withAlphaComponent(0.09)
         let selectedFill = NSColor(srgbRed: 0.085, green: 0.093, blue: 0.105, alpha: 1)
-        let selectedBorder = NSColor.white.withAlphaComponent(0.30)
+        let blockWidth = max(0, bounds.width - Self.blockOuterMargin * 2)
         for (index, range) in ranges.enumerated() {
-            // Fully collapsed blocks show only the fold button — no background rect.
-            if visualLayout.fullyCollapsedRangeStarts.contains(range.lowerBound) { continue }
             let verticalFrame = visualLayout.blockFrames[index]
-            let rect = NSRect(
-                x: Self.blockOuterMargin,
-                y: verticalFrame.minY,
-                width: max(0, bounds.width - Self.blockOuterMargin * 2),
-                height: verticalFrame.height
-            )
             let isSelected = selectedBlockHistoryRows.contains(
                 frame.scroll_offset + UInt64(range.lowerBound)
             )
-            let fillPath = NSBezierPath(
-                roundedRect: rect,
-                xRadius: Self.blockCornerRadius,
-                yRadius: Self.blockCornerRadius
-            )
-            (isSelected ? selectedFill : blockFill).setFill()
-            fillPath.fill()
+            if isSelected,
+               !visualLayout.fullyCollapsedRangeStarts.contains(range.lowerBound) {
+                let rect = NSRect(
+                    x: Self.blockOuterMargin,
+                    y: verticalFrame.minY,
+                    width: blockWidth,
+                    height: verticalFrame.height
+                )
+                selectedFill.setFill()
+                NSBezierPath(
+                    roundedRect: rect,
+                    xRadius: Self.blockCornerRadius,
+                    yRadius: Self.blockCornerRadius
+                ).fill()
+            }
 
-            let borderPath = NSBezierPath(
-                roundedRect: rect.insetBy(dx: 0.5, dy: 0.5),
-                xRadius: Self.blockCornerRadius - 0.5,
-                yRadius: Self.blockCornerRadius - 0.5
-            )
-            (isSelected ? selectedBorder : blockBorder).setStroke()
-            borderPath.lineWidth = 1
-            borderPath.stroke()
+            // Draw the divider in the gap above every block except the first,
+            // so consecutive blocks are parted by a thin line.
+            guard index > 0 else { continue }
+            let lineY = (verticalFrame.minY - Self.blockSpacing / 2).rounded()
+            separatorColor.setFill()
+            NSRect(x: Self.blockOuterMargin, y: lineY, width: blockWidth, height: 1).fill()
         }
         updateBlockActionHitTargets(
             frame: frame,
