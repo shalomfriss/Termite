@@ -89,6 +89,9 @@ struct TerminalSurface: View {
         withAnimation(.smooth(duration: 0.2)) {
             isGraphicalPreviewPresented = false
             isGraphicalPreviewFullScreen = false
+            // Clear the selected item so the whole side panel — including the
+            // reopen chip — disappears, rather than collapsing to the chip.
+            session.setGraphicalPreviewItem(nil)
         }
     }
 
