@@ -182,7 +182,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var pendingTerminalBlockNavigation: TerminalBlockID?
     private var commandLine = CommandLineTracker()
     private let commandHistoryStore: CommandHistoryStore
+    private var outputMonitor: TerminalOutputMonitor?
     private var isMarkingInput = false
+    private(set) var isMarkingOutput = false
+    private(set) var isInRemoteSession = false
     private var capturedCommandBlockIndex: Int?
     private var observedCommandOutputByteCount = 0
     private var processedCommandOutputByteCount = 0
@@ -314,6 +317,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         if isCursorAtPrompt != frame.pointee.cursor_at_prompt {
             isCursorAtPrompt = frame.pointee.cursor_at_prompt
         }
+        if promptBecameVisible { isMarkingOutput = false }
         if isBracketedPasteEnabled != frame.pointee.bracketed_paste {
             isBracketedPasteEnabled = frame.pointee.bracketed_paste
         }
@@ -629,6 +633,17 @@ final class TerminalSession: ObservableObject, Identifiable {
         isMarkingInput ? commandLine.text : nil
     }
 
+    /// True while the shell is actively running a command and its output stream
+    /// has changed recently. Used to suppress the prompt-row block split until
+    /// the command finishes and the PTY goes quiet.
+    var isCommandOutputActive: Bool {
+        guard isMarkingOutput else { return false }
+        guard let lastChanged = commandOutputLastChangedAt else {
+            return true  // command started but no output yet (e.g. sleep 5)
+        }
+        return ProcessInfo.processInfo.systemUptime - lastChanged < 0.15
+    }
+
     @discardableResult
     func acceptCommandPrediction() -> Bool {
         guard let suffix = commandPredictionSuffix, !isAlternateScreen else { return false }
@@ -676,7 +691,8 @@ final class TerminalSession: ObservableObject, Identifiable {
             if !command.isEmpty {
                 commandHistoryStore.record(command)
                 commandBlocks.append(.init(command: command, workingDirectory: workingDirectory))
-                if let target = Self.directoryChangePath(
+                updateRemoteSessionState(for: command)
+                if !isInRemoteSession, let target = Self.directoryChangePath(
                     for: command,
                     workingDirectory: workingDirectory
                 ) {
@@ -2535,13 +2551,15 @@ final class TerminalSession: ObservableObject, Identifiable {
     func paste(_ value: String) {
         guard !value.isEmpty else { return }
         if isBracketedPasteEnabled {
+            var startedInput = false
             if !isAlternateScreen, let handle {
                 _ = gt_session_scroll_to_bottom(handle)
-                beginCommandInputIfNeeded(handle: handle)
+                startedInput = beginCommandInputIfNeeded(handle: handle)
                 commandLine.appendPastedText(value)
                 refreshCommandPrediction()
             }
             write(Data("\u{1B}[200~\(value)\u{1B}[201~".utf8))
+            if startedInput { outputFrameDidChange.send() }
         } else {
             sendUserInput(Data(value.utf8))
         }
@@ -2564,6 +2582,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     private func resetCapturedCommandOutputTracking(blockIndex: Int?) {
         capturedCommandBlockIndex = blockIndex
+        isMarkingOutput = blockIndex != nil
         observedCommandOutputByteCount = 0
         processedCommandOutputByteCount = 0
         commandOutputLastChangedAt = nil

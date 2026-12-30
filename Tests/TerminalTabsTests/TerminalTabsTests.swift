@@ -767,6 +767,19 @@ final class AirTests: XCTestCase {
         XCTAssertEqual(ranges, [1..<4, 4..<5])
     }
 
+    func testRunningCommandOutputIncludingSpinnerStaysInOneBlock() {
+        // During command execution cursor_at_prompt is false, so blockRanges passes
+        // cursorRow: nil. The spinner row (cursor here, visible content) must not
+        // be split into its own block.
+        let ranges = TerminalBlockRangeResolver.ranges(
+            rowSemantics: [0, 1, 0, 0, 0],
+            visibleRows: [false, true, true, true, false],
+            cursorRow: nil
+        )
+
+        XCTAssertEqual(ranges, [1..<4])
+    }
+
     func testWrappedInputAndOutputRemainInOneBlock() {
         let semantics = TerminalBlockRangeResolver.normalizedSemantics(
             rowSemantics: [1, 1, 1, 0, 0],
