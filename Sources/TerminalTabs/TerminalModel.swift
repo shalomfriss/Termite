@@ -706,7 +706,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                 blockIndex: command.isEmpty ? nil : commandBlocks.count - 1
             )
             revision &+= 1
-            if let request = Self.fileListingRequest(
+            if !isInRemoteSession, let request = Self.fileListingRequest(
                 for: command,
                 workingDirectory: workingDirectory
             ) {
@@ -726,7 +726,7 @@ final class TerminalSession: ObservableObject, Identifiable {
                     return
                 }
             }
-            if graphicalMode, let directoryChangeTarget {
+            if !isInRemoteSession, graphicalMode, let directoryChangeTarget {
                 isMarkingInput = false
                 requestGraphicalNavigation(to: directoryChangeTarget)
                 return
@@ -1454,6 +1454,18 @@ final class TerminalSession: ObservableObject, Identifiable {
             characters = Array(characters.prefix(prefixCount)) + visibleSuffix
         }
         return String(characters)
+    }
+
+    private func updateRemoteSessionState(for command: String) {
+        guard let words = Self.shellWords(command), let first = words.first else { return }
+        let name = URL(fileURLWithPath: first).lastPathComponent
+        let remoteCommands: Set<String> = ["ssh", "mosh", "mosh-client", "telnet", "rsh", "rlogin"]
+        let exitCommands: Set<String> = ["exit", "logout"]
+        if remoteCommands.contains(name) {
+            isInRemoteSession = true
+        } else if exitCommands.contains(name) {
+            isInRemoteSession = false
+        }
     }
 
     nonisolated static func directoryChangePath(
