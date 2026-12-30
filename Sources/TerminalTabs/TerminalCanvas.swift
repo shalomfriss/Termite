@@ -1902,7 +1902,8 @@ final class TerminalNSView: NSView,
             topInset: Self.blockTopInset,
             collapsedBlockHeight: Self.collapsedBlockHeight,
             graphicalGapRows: graphicalGapRows,
-            graphicalTopGap: Self.graphicalListingTopGap
+            graphicalTopGap: Self.graphicalListingTopGap,
+            atScrollBottom: frame.scroll_offset == 0
         )
     }
 

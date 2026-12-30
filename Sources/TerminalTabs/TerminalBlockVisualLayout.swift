@@ -1,6 +1,6 @@
 import CoreGraphics
 
-struct TerminalBlockVisualLayout {
+struct TerminalBlockVisualLayout: Equatable {
     let ranges: [Range<Int>]
     let rowOffsets: [CGFloat]
     let blockFrames: [CGRect]
@@ -21,7 +21,8 @@ struct TerminalBlockVisualLayout {
         topInset: CGFloat = 0,
         collapsedBlockHeight: CGFloat = 26,
         graphicalGapRows: Set<Int> = [],
-        graphicalTopGap: CGFloat = 0
+        graphicalTopGap: CGFloat = 0,
+        atScrollBottom: Bool = false
     ) -> TerminalBlockVisualLayout {
         guard rowCount > 0 else {
             return TerminalBlockVisualLayout(
@@ -138,10 +139,16 @@ struct TerminalBlockVisualLayout {
         for (index, range) in ranges.enumerated() where range.lowerBound <= clampedLastRow {
             contentBottom = max(contentBottom, blockFrames[index].maxY)
         }
-        let overflow = max(0, contentBottom - viewportHeight)
-        if overflow > 0 {
-            rowOffsets = rowOffsets.map { $0 - overflow }
-            blockFrames = blockFrames.map { $0.offsetBy(dx: 0, dy: -overflow) }
+        // When viewing the live bottom of the terminal, pin content to the
+        // viewport bottom so the active prompt is always at the bottom edge
+        // (Warp-style). When scrolled into history, use standard overflow
+        // clamping so old blocks read naturally from the top.
+        let shift: CGFloat = (atScrollBottom && !ranges.isEmpty)
+            ? viewportHeight - contentBottom
+            : -max(0, contentBottom - viewportHeight)
+        if shift != 0 {
+            rowOffsets = rowOffsets.map { $0 + shift }
+            blockFrames = blockFrames.map { $0.offsetBy(dx: 0, dy: shift) }
         }
 
         return TerminalBlockVisualLayout(
