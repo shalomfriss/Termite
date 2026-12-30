@@ -154,6 +154,9 @@ struct TerminalWindow: View {
         .sheet(isPresented: $store.isScheduledJobsVisible) {
             ScheduledJobsView(store: store)
         }
+        .sheet(isPresented: $store.isSSHManagerVisible) {
+            SSHManagerView(store: store)
+        }
     }
 
     @ViewBuilder
@@ -184,6 +187,12 @@ struct VerticalPanelHeader: View {
             ) {
                 store.isTabBarVisible.toggle()
             }
+            SmallIconButton(systemName: "folder.badge.plus", help: "New tab group") {
+                store.newGroup()
+            }
+            ScheduledJobsButton(store: store)
+            SSHButton(store: store)
+            TabSettingsMenu(store: store)
             Spacer()
         }
         .frame(height: 52)

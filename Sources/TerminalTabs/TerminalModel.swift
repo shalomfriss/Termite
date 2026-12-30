@@ -3005,9 +3005,11 @@ final class TerminalStore: ObservableObject {
     @Published var groups: [TerminalTabGroup] = []
     let aiSettings = AISettings()
     let scheduledJobs: ScheduledJobStore
+    let sshConnections = SSHConnectionStore()
     private let commandHistoryStore: CommandHistoryStore
     @Published var isSettingsVisible = false
     @Published var isScheduledJobsVisible = false
+    @Published var isSSHManagerVisible = false
     @Published var selectedGroupID: UUID?
     @Published var selectedID: UUID?
     @Published var tabOrientation: TabOrientation {
@@ -3240,6 +3242,13 @@ final class TerminalStore: ObservableObject {
         selectedGroupID = groups[index].id
         selectedID = tab.id
         return tab
+    }
+
+    func connectSSH(to connection: SSHConnection) {
+        let tab = newTab()
+        tab.sendUserInput(Data(connection.sshCommand.utf8))
+        tab.sendUserInput(Data([0x0D]))
+        isSSHManagerVisible = false
     }
 
     func selectGroup(_ id: UUID) {
