@@ -82,10 +82,13 @@ enum {
     GHOSTTY_NO_VALUE = -4,
     GHOSTTY_RENDER_STATE_DATA_COLS = 1,
     GHOSTTY_RENDER_STATE_DATA_ROWS = 2,
+    GHOSTTY_RENDER_STATE_DATA_DIRTY = 3,
     GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR = 4,
     GHOSTTY_RENDER_STATE_DATA_CURSOR = 18,
     GHOSTTY_RENDER_STATE_DATA_COLORS = 19,
     GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR = 22,
+    GHOSTTY_RENDER_STATE_DIRTY_FULL = 2,
+    GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY = 1,
     GHOSTTY_RENDER_STATE_ROW_DATA_CELLS = 3,
     GHOSTTY_RENDER_STATE_ROW_DATA_RAW = 2,
     GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW = 1,
@@ -141,6 +144,7 @@ typedef struct {
     GhosttyResult (*render_new)(const void *, GhosttyRenderState *);
     void (*render_free)(GhosttyRenderState);
     GhosttyResult (*render_update)(GhosttyRenderState, GhosttyTerminal);
+    GhosttyResult (*render_clean)(GhosttyRenderState);
     GhosttyResult (*render_get)(GhosttyRenderState, int, void *);
     GhosttyResult (*row_new)(const void *, GhosttyRenderStateRowIterator *);
     void (*row_free)(GhosttyRenderStateRowIterator);
@@ -216,6 +220,7 @@ static void load_runtime(void) {
     LOAD(render_new, "ghostty_render_state_new");
     LOAD(render_free, "ghostty_render_state_free");
     LOAD(render_update, "ghostty_render_state_update");
+    *(void **)(&api.render_clean) = dlsym(library_handle, "ghostty_render_state_clean");
     LOAD(render_get, "ghostty_render_state_get");
     LOAD(row_new, "ghostty_render_state_row_iterator_new");
     LOAD(row_free, "ghostty_render_state_row_iterator_free");
@@ -269,6 +274,10 @@ struct GTSession {
     GTCell *cell_buffer;
     size_t cell_capacity;
     uint8_t *row_semantics;
+    uint64_t *row_versions;
+    uint64_t row_version;
+    GhosttyColorRgb frame_foreground;
+    GhosttyColorRgb frame_background;
     size_t row_capacity;
     GTImage *image_buffer;
     size_t image_capacity;
@@ -411,9 +420,14 @@ void gt_session_destroy(GTSession *s) {
     if (s->terminal) api.terminal_free(s->terminal);
     free(s->cell_buffer);
     free(s->row_semantics);
+    free(s->row_versions);
     free(s->image_buffer);
     free(s->command_output);
     free(s);
+}
+
+int gt_session_duplicate_pty(GTSession *s) {
+    return s ? fcntl(s->master_fd, F_DUPFD_CLOEXEC, 0) : -1;
 }
 
 static bool poll_session(GTSession *s, size_t max_bytes) {
@@ -564,17 +578,34 @@ const GTFrame *gt_session_frame(GTSession *s) {
         s->cell_buffer = next;
         s->cell_capacity = needed;
     }
-    memset(s->cell_buffer, 0, needed * sizeof(GTCell));
     if (rows > s->row_capacity) {
         uint8_t *next = realloc(s->row_semantics, rows);
         if (!next) return NULL;
         s->row_semantics = next;
+        uint64_t *versions = realloc(s->row_versions, rows * sizeof(uint64_t));
+        if (!versions) return NULL;
+        s->row_versions = versions;
         s->row_capacity = rows;
     }
-    memset(s->row_semantics, 0, rows);
+    int dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+    bool rebuild_all = !api.render_clean || !s->frame.cells ||
+        cols != s->frame.cols || rows != s->frame.rows ||
+        alternate_screen != s->frame.alternate_screen ||
+        memcmp(&colors.foreground, &s->frame_foreground, sizeof(GhosttyColorRgb)) != 0 ||
+        memcmp(&colors.background, &s->frame_background, sizeof(GhosttyColorRgb)) != 0 ||
+        api.render_get(s->render, GHOSTTY_RENDER_STATE_DATA_DIRTY, &dirty) != GHOSTTY_SUCCESS ||
+        dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL;
     if (api.render_get(s->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &s->rows) != GHOSTTY_SUCCESS) return NULL;
-    uint16_t y = 0;
-    while (y < rows && api.row_next(s->rows)) {
+    for (uint16_t y = 0; y < rows && api.row_next(s->rows); y++) {
+        bool row_dirty = true;
+        if (!rebuild_all &&
+            api.row_get(s->rows, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &row_dirty) == GHOSTTY_SUCCESS &&
+            !row_dirty) continue;
+
+        GTCell *row = &s->cell_buffer[(size_t)y * cols];
+        memset(row, 0, cols * sizeof(GTCell));
+        s->row_semantics[y] = 0;
+        s->row_versions[y] = ++s->row_version;
         if (!alternate_screen) {
             GhosttyRowRaw raw_row = 0;
             if (api.row_get(s->rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw_row) == GHOSTTY_SUCCESS) {
@@ -584,10 +615,9 @@ const GTFrame *gt_session_frame(GTSession *s) {
                 }
             }
         }
-        if (api.row_get(s->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &s->cells) != GHOSTTY_SUCCESS) { y++; continue; }
-        uint16_t x = 0;
-        while (x < cols && api.cells_next(s->cells)) {
-            GTCell *out = &s->cell_buffer[(size_t)y * cols + x];
+        if (api.row_get(s->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &s->cells) != GHOSTTY_SUCCESS) continue;
+        for (uint16_t x = 0; x < cols && api.cells_next(s->cells); x++) {
+            GTCell *out = &row[x];
             GhosttyBuffer text = {.ptr = out->text, .cap = sizeof(out->text), .len = 0};
             GhosttyStyle style = {0};
             GhosttyColorRgb fg = colors.foreground, bg = colors.background;
@@ -610,10 +640,11 @@ const GTFrame *gt_session_frame(GTSession *s) {
             out->fg_r = fg.r; out->fg_g = fg.g; out->fg_b = fg.b;
             out->bg_r = bg.r; out->bg_g = bg.g; out->bg_b = bg.b;
             out->style = style.flags;
-            x++;
         }
-        y++;
     }
+    if (api.render_clean) api.render_clean(s->render);
+    s->frame_foreground = colors.foreground;
+    s->frame_background = colors.background;
 
     GhosttyString title = {0};
     if (api.terminal_get(s->terminal, GHOSTTY_TERMINAL_DATA_TITLE, &title) == GHOSTTY_SUCCESS && title.ptr) {
@@ -673,7 +704,7 @@ const GTFrame *gt_session_frame(GTSession *s) {
         .cursor_y = cursor.viewport_has_value ? cursor.viewport_y : 0,
         .cursor_visible = cursor.viewport_has_value && cursor.visible,
         .cursor_r = cursor_color.r, .cursor_g = cursor_color.g, .cursor_b = cursor_color.b,
-        .cells = s->cell_buffer, .row_semantics = s->row_semantics,
+        .cells = s->cell_buffer, .row_semantics = s->row_semantics, .row_versions = s->row_versions,
         .images = s->image_buffer, .image_count = image_count, .title = s->title,
         .working_directory = s->working_directory,
         .scroll_total = scrollbar.total,

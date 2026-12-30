@@ -52,6 +52,72 @@ final class AirTests: XCTestCase {
     }
 
     @MainActor
+    func testPTYMonitorRendersTypedCharacterWithoutDisplayLink() async throws {
+        let session = TerminalSession(cols: 80, rows: 24)
+        let handle = try XCTUnwrap(session.handle)
+        session.startMonitoringOutput()
+
+        func waitForText(_ expected: String) async throws -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                let frame = try XCTUnwrap(gt_session_frame(handle)).pointee
+                if visibleFrameText(frame).contains(expected) { return true }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return false
+        }
+
+        // Cross the read budget before asking the child to echo exactly one key.
+        let command = "/usr/bin/awk 'BEGIN { for (i=0; i<10000; i++) print \"data\" }'; "
+            + "stty -icanon -echo min 1 time 0; printf '%s%s' '__AIR_' 'READY__'; "
+            + "dd bs=1 count=1 2>/dev/null; printf '%s%s\\n' '__AIR_' 'DONE__'; stty sane\r"
+        session.sendUserInput(Data(command.utf8))
+        let ready = try await waitForText("__AIR_READY__")
+        XCTAssertTrue(ready)
+        guard ready else { return }
+
+        let canvas = TerminalNSView(session: session)
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "e", charactersIgnoringModifiers: "e",
+            isARepeat: false, keyCode: 14
+        ))
+        canvas.keyDown(with: event)
+        let renderedEcho = try await waitForText("__AIR_READY__e__AIR_DONE__")
+        XCTAssertTrue(renderedEcho)
+    }
+
+    @MainActor
+    func testIncrementalFramesPreserveCleanRowsAndUpdateDefaultColors() throws {
+        let session = TerminalSession(cols: 40, rows: 8)
+        let handle = try XCTUnwrap(session.handle)
+
+        func frameAfterFeeding(_ text: String) throws -> GTFrame {
+            Array(text.utf8).withUnsafeBufferPointer {
+                _ = gt_session_feed_output(handle, $0.baseAddress, $0.count)
+            }
+            return try XCTUnwrap(gt_session_frame(handle)).pointee
+        }
+
+        let initial = try frameAfterFeeding("first\r\nshell")
+        let initialVersions = try XCTUnwrap(initial.row_versions)
+        let firstVersion = initialVersions[0]
+        let secondVersion = initialVersions[1]
+
+        let typed = try frameAfterFeeding("e")
+        let typedVersions = try XCTUnwrap(typed.row_versions)
+        XCTAssertEqual(typedVersions[0], firstVersion)
+        XCTAssertNotEqual(typedVersions[1], secondVersion)
+        XCTAssertEqual(rowText(frame: typed, row: 0), "first")
+        XCTAssertEqual(rowText(frame: typed, row: 1), "shelle")
+
+        let recolored = try frameAfterFeeding("\u{1B}]10;#112233\u{7}")
+        let cell = try XCTUnwrap(recolored.cells).pointee
+        XCTAssertEqual([cell.fg_r, cell.fg_g, cell.fg_b], [0x11, 0x22, 0x33])
+        XCTAssertNotEqual(recolored.row_versions?[0], firstVersion)
+    }
+
+    @MainActor
     func testMicroRunsAsInteractiveFullScreenBlock() async throws {
         let microPath = "/opt/homebrew/bin/micro"
         guard FileManager.default.isExecutableFile(atPath: microPath) else {

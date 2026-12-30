@@ -15,11 +15,9 @@ final class TerminalDisplayLink: NSObject {
         self.onFrame = onFrame
         super.init()
         start()
-        // A CADisplayLink is bound to one screen. When the display setup
-        // changes — a monitor sleeps, the resolution changes, or the window is
-        // dragged to another display — the old link can stop firing, which
-        // freezes the terminal because rendering and PTY polling are driven
-        // entirely by it. Rebuild the link whenever the screens change.
+        // A CADisplayLink is bound to one screen and can stop firing after
+        // display changes. Rebuild it to keep session maintenance and fallback
+        // PTY polling running.
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,

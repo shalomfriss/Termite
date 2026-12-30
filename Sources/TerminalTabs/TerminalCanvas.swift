@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreImage
 import GhosttyBridge
 import QuickLookUI
@@ -136,7 +137,16 @@ final class TerminalNSView: NSView,
         let rect: NSRect
     }
 
-    private struct RenderState: Equatable {
+    private struct RenderRow {
+        let version: UInt64
+        let hasVisibleContent: Bool
+        let containsCommandInput: Bool
+        let command: String
+        let text: String
+        let links: [TerminalLinkDetector.Match]
+    }
+
+    private struct RenderState {
         let revision: UInt
         let graphicalMode: Bool
         let isAlternateScreen: Bool
@@ -151,6 +161,17 @@ final class TerminalNSView: NSView,
             isRunning = session.isRunning
             commandPrediction = session.commandPrediction
         }
+    }
+
+    private struct DrawnTextFrame {
+        let bounds: NSRect
+        let layout: TerminalBlockVisualLayout?
+        let versions: [UInt64]
+        let cursorRow: Int?
+        let hasPrediction: Bool
+        let scrollTotal: UInt64
+        let scrollOffset: UInt64
+        let scrollLength: UInt64
     }
 
     private struct ApplicationTextStyle: Equatable {
@@ -207,6 +228,7 @@ final class TerminalNSView: NSView,
     private var imageHitTargets: [ImageHitTarget] = []
     private var blockActionHitTargets: [BlockActionHitTarget] = []
     private var linkHitTargets: [LinkHitTarget] = []
+    private var renderRows: [RenderRow?] = []
     private var blockActionToolTipTags: [NSView.ToolTipTag] = []
     private var linkToolTipTags: [NSView.ToolTipTag] = []
     private var graphicalItemToolTipTags: [NSView.ToolTipTag] = []
@@ -223,6 +245,8 @@ final class TerminalNSView: NSView,
     private var quickLookURL: URL?
     private var sharingPicker: NSSharingServicePicker?
     private var renderState: RenderState
+    private var outputObservation: AnyCancellable?
+    private var drawnTextFrame: DrawnTextFrame?
     private(set) var lastDrawDuration: TimeInterval = 0
     private let ciContext = CIContext(options: [.cacheIntermediates: true])
     private lazy var graphicalBackdropGradient: CGGradient? = {
@@ -256,6 +280,67 @@ final class TerminalNSView: NSView,
         wantsLayer = true
         layer?.backgroundColor = Self.canvasColor.cgColor
         registerForDraggedTypes([.fileURL])
+        observeOutput()
+    }
+
+    private func observeOutput() {
+        outputObservation = session.outputFrameDidChange.sink { [weak self] in
+            self?.invalidateOutput()
+        }
+    }
+
+    private func invalidateOutput() {
+        guard let previous = drawnTextFrame, previous.bounds == bounds,
+              let handle = session.handle, let framePointer = gt_session_frame(handle),
+              let cells = framePointer.pointee.cells else {
+            needsDisplay = true
+            return
+        }
+        let frame = framePointer.pointee
+        guard frame.image_count == 0, let versions = frame.row_versions,
+              previous.versions.count == Int(frame.rows),
+              previous.scrollTotal == frame.scroll_total,
+              previous.scrollOffset == frame.scroll_offset,
+              previous.scrollLength == frame.scroll_length else {
+            needsDisplay = true
+            return
+        }
+
+        let layout = frame.alternate_screen ? nil : blockVisualLayout(
+            frame: frame,
+            cells: cells,
+            ranges: blockRanges(frame: frame, cells: cells)
+        )
+        guard layout == previous.layout else {
+            needsDisplay = true
+            return
+        }
+
+        func invalidateRow(_ row: Int, throughBottom: Bool = false) {
+            guard previous.versions.indices.contains(row),
+                  layout?.hiddenRows.contains(row) != true else { return }
+            let y = CGFloat(row) * cellHeight + (layout?.rowOffsets[row] ?? 0)
+            let height = throughBottom ? max(cellHeight, bounds.maxY - y) : cellHeight
+            setNeedsDisplay(NSRect(x: bounds.minX, y: y, width: bounds.width, height: height)
+                .insetBy(dx: 0, dy: -2).intersection(bounds))
+        }
+
+        let changedRows = previous.versions.indices.filter { previous.versions[$0] != versions[$0] }
+        for row in changedRows { invalidateRow(row) }
+        if let layout, !changedRows.isEmpty {
+            for (index, range) in layout.ranges.enumerated()
+            where changedRows.contains(where: range.contains) {
+                let blockTop = layout.blockFrames[index].minY
+                setNeedsDisplay(NSRect(x: bounds.minX, y: blockTop, width: bounds.width,
+                                       height: Self.collapsedBlockHeight).intersection(bounds))
+            }
+        }
+        if let oldCursor = previous.cursorRow {
+            invalidateRow(oldCursor, throughBottom: previous.hasPrediction)
+        }
+        if frame.cursor_visible {
+            invalidateRow(Int(frame.cursor_y), throughBottom: session.commandPredictionSuffix != nil)
+        }
     }
 
     @available(*, unavailable)
@@ -329,9 +414,19 @@ final class TerminalNSView: NSView,
     ) {
         let nextRenderState = RenderState(session: session)
         let needsTerminalLayout = renderState.isAlternateScreen != nextRenderState.isAlternateScreen
-        let needsTerminalDisplay = renderState != nextRenderState
+        let sessionChanged = self.session !== session
+        let needsTerminalDisplay = sessionChanged || needsTerminalLayout
+            || renderState.revision != nextRenderState.revision
+            || renderState.graphicalMode != nextRenderState.graphicalMode
+            || renderState.isRunning != nextRenderState.isRunning
+        let predictionChanged = renderState.commandPrediction != nextRenderState.commandPrediction
 
         self.session = session
+        if sessionChanged {
+            renderRows.removeAll()
+            drawnTextFrame = nil
+            observeOutput()
+        }
         self.openDirectoryInNewTab = openDirectoryInNewTab
         renderState = nextRenderState
         if !session.graphicalMode || session.isAlternateScreen {
@@ -342,6 +437,8 @@ final class TerminalNSView: NSView,
         if needsTerminalDisplay {
             needsDisplay = true
             window?.invalidateCursorRects(for: self)
+        } else if predictionChanged {
+            invalidateOutput()
         }
         syncApplicationFocusReporting()
         revealPendingTerminalBlockNavigation()
@@ -1082,6 +1179,7 @@ final class TerminalNSView: NSView,
         defer {
             lastDrawDuration = ProcessInfo.processInfo.systemUptime - drawStart
         }
+        drawnTextFrame = nil
         guard let handle = session.handle, let framePointer = gt_session_frame(handle) else {
             drawMessage(session.error ?? "Terminal unavailable")
             return
@@ -1097,12 +1195,14 @@ final class TerminalNSView: NSView,
         }
 
         if frame.alternate_screen {
-            drawApplicationScreen(frame: frame, cells: cells)
+            rememberDrawnFrame(frame, layout: nil)
+            drawApplicationScreen(frame: frame, cells: cells, dirtyRect: dirtyRect)
             return
         }
 
         let ranges = blockRanges(frame: frame, cells: cells)
         let visualLayout = blockVisualLayout(frame: frame, cells: cells, ranges: ranges)
+        rememberDrawnFrame(frame, layout: visualLayout)
         let rowOffsets = visualLayout.rowOffsets
         var rowLeadingOffsets = Array(
             repeating: Self.terminalContentInset,
@@ -1169,6 +1269,7 @@ final class TerminalNSView: NSView,
         drawGraphicalItemSurfaces()
 
         for y in 0..<Int(frame.rows) where !visualLayout.hiddenRows.contains(y) {
+            guard rowIntersects(y, offset: rowOffsets[y], dirtyRect: dirtyRect) else { continue }
             drawTerminalBackgroundRow(
                 frame: frame,
                 cells: cells,
@@ -1219,6 +1320,26 @@ final class TerminalNSView: NSView,
             drawBadge("Process exited with status \(status)")
         }
         if !frame.alternate_screen { drawScrollbar(frame) }
+    }
+
+    private func rememberDrawnFrame(_ frame: GTFrame, layout: TerminalBlockVisualLayout?) {
+        guard frame.image_count == 0, let versions = frame.row_versions else { return }
+        drawnTextFrame = DrawnTextFrame(
+            bounds: bounds,
+            layout: layout,
+            versions: Array(UnsafeBufferPointer(start: versions, count: Int(frame.rows))),
+            cursorRow: frame.cursor_visible ? Int(frame.cursor_y) : nil,
+            hasPrediction: session.commandPredictionSuffix != nil,
+            scrollTotal: frame.scroll_total,
+            scrollOffset: frame.scroll_offset,
+            scrollLength: frame.scroll_length
+        )
+    }
+
+    private func rowIntersects(_ row: Int, offset: CGFloat, dirtyRect: NSRect) -> Bool {
+        let y = CGFloat(row) * cellHeight + offset
+        let rowRect = NSRect(x: dirtyRect.minX, y: y - 2, width: dirtyRect.width, height: cellHeight + 4)
+        return dirtyRect.intersects(rowRect) && needsToDraw(rowRect)
     }
 
     private func drawCommandPrediction(
@@ -1278,12 +1399,12 @@ final class TerminalNSView: NSView,
         }
     }
 
-    private func drawApplicationScreen(frame: GTFrame, cells: UnsafePointer<GTCell>) {
+    private func drawApplicationScreen(frame: GTFrame, cells: UnsafePointer<GTCell>, dirtyRect: NSRect) {
         clearApplicationScreenHitTargets()
         let leadingOffset = Self.terminalContentInset
         let defaultBackground = (r: UInt8(6), g: UInt8(17), b: UInt8(24))
 
-        for y in 0..<Int(frame.rows) {
+        for y in 0..<Int(frame.rows) where rowIntersects(y, offset: 0, dirtyRect: dirtyRect) {
             drawApplicationBackgroundRow(
                 frame: frame,
                 cells: cells,
@@ -1735,10 +1856,10 @@ final class TerminalNSView: NSView,
         cells: UnsafePointer<GTCell>,
         ranges: [Range<Int>]
     ) -> TerminalBlockVisualLayout {
-        var lastContentRow = frame.cursor_visible ? Int(frame.cursor_y) : 0
-        for row in 0..<Int(frame.rows) where rowHasVisibleContent(row, frame: frame, cells: cells) {
-            lastContentRow = max(lastContentRow, row)
-        }
+        let textRows = Set((0..<Int(frame.rows)).filter {
+            renderRow($0, frame: frame, cells: cells).hasVisibleContent
+        })
+        var lastContentRow = max(textRows.max() ?? 0, frame.cursor_visible ? Int(frame.cursor_y) : 0)
         if let finalRange = ranges.last {
             lastContentRow = max(lastContentRow, finalRange.upperBound - 1)
         }
@@ -1750,9 +1871,6 @@ final class TerminalNSView: NSView,
             return session.isTerminalBlockCollapsed(blockID) ? range.lowerBound : nil
         })
         let graphicalRows = graphicalListingRows(frame: frame)
-        let textRows = Set((0..<Int(frame.rows)).filter {
-            rowHasVisibleContent($0, frame: frame, cells: cells)
-        })
         // For each block, the first graphical-listing row that has a command/
         // text row above it inside the same block — the gap goes there.
         var graphicalGapRows: Set<Int> = []
@@ -2101,13 +2219,10 @@ final class TerminalNSView: NSView,
             invalidateCursorRectsIfChanged(from: previousTargets)
             return
         }
-        let columnCount = Int(frame.cols)
+        let rowCount = Int(frame.rows)
         var targets: [LinkHitTarget] = []
-        for row in 0..<Int(frame.rows) where !hiddenRows.contains(row) {
-            let rowCells = (0..<columnCount).map { column in
-                cellText(cells[row * columnCount + column])
-            }
-            for match in TerminalLinkDetector.links(in: rowCells) {
+        for row in 0..<rowCount where !hiddenRows.contains(row) {
+            for match in renderRow(row, frame: frame, cells: cells).links {
                 guard !match.columns.isEmpty,
                       rowOffsets.indices.contains(row),
                       rowLeadingOffsets.indices.contains(row) else { continue }
@@ -2993,26 +3108,20 @@ final class TerminalNSView: NSView,
     private func blockRanges(frame: GTFrame, cells: UnsafePointer<GTCell>) -> [Range<Int>] {
         guard !frame.alternate_screen else { return [] }
         let rowCount = Int(frame.rows)
-        let inputRows = (0..<rowCount).map { row in
-            (0..<Int(frame.cols)).contains { column in
-                cells[row * Int(frame.cols) + column].semantic_content
-                    == UInt8(GT_SEMANTIC_INPUT)
-            }
-        }
+        let rows = (0..<rowCount).map { renderRow($0, frame: frame, cells: cells) }
+        let inputRows = rows.map(\.containsCommandInput)
         let semantics = TerminalBlockRangeResolver.normalizedSemantics(
             rowSemantics: (0..<rowCount).map { frame.row_semantics?[$0] ?? 0 },
             inputRows: inputRows
         )
-        var visibleRows = (0..<rowCount).map {
-            rowHasVisibleContent($0, frame: frame, cells: cells)
-        }
+        var visibleRows = rows.map(\.hasVisibleContent)
         for row in graphicalImageRows(frame: frame) {
             visibleRows[row] = true
         }
         let ranges = TerminalBlockRangeResolver.ranges(
             rowSemantics: semantics,
             visibleRows: visibleRows,
-            cursorRow: frame.cursor_visible ? Int(frame.cursor_y) : nil,
+            cursorRow: (frame.cursor_visible && !session.isCommandOutputActive) ? Int(frame.cursor_y) : nil,
             inputRows: inputRows
         )
         return TerminalBlockRangeResolver.mergingGraphicalOutputWithActivePrompt(
@@ -3064,11 +3173,38 @@ final class TerminalNSView: NSView,
         return rows
     }
 
-    private func rowHasVisibleContent(_ row: Int, frame: GTFrame, cells: UnsafePointer<GTCell>) -> Bool {
-        (0..<Int(frame.cols)).contains { x in
-            let cell = cells[row * Int(frame.cols) + x]
-            return cell.text_len > 0 && cell.style & UInt16(GT_STYLE_INVISIBLE) == 0
+    private func renderRow(_ row: Int, frame: GTFrame, cells: UnsafePointer<GTCell>) -> RenderRow {
+        if renderRows.count != Int(frame.rows) {
+            renderRows = Array(repeating: nil, count: Int(frame.rows))
         }
+        let version = frame.row_versions?[row]
+        if let cached = renderRows[row], cached.version == version { return cached }
+
+        let columns = Int(frame.cols)
+        var containsCommandInput = false
+        var command = ""
+        var rowCells: [String] = []
+        rowCells.reserveCapacity(columns)
+        for column in 0..<columns {
+            let cell = cells[row * columns + column]
+            let text = cellText(cell)
+            if cell.semantic_content == UInt8(GT_SEMANTIC_INPUT) {
+                containsCommandInput = true
+                command += text
+            }
+            rowCells.append(text)
+        }
+        let text = rowCells.joined()
+        let result = RenderRow(
+            version: version ?? 0,
+            hasVisibleContent: !text.isEmpty,
+            containsCommandInput: containsCommandInput,
+            command: command,
+            text: text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression),
+            links: TerminalLinkDetector.links(in: rowCells)
+        )
+        renderRows[row] = result
+        return result
     }
 
     private func blockContents(at row: Int) -> BlockContents? {
@@ -3091,15 +3227,8 @@ final class TerminalNSView: NSView,
             sessionID: session.id,
             historyRow: frame.scroll_offset + UInt64(range.lowerBound)
         )
-        var commandRows: [String] = []
-        for y in range {
-            var text = ""
-            for x in 0..<Int(frame.cols) {
-                let cell = cells[y * Int(frame.cols) + x]
-                if cell.semantic_content == UInt8(GT_SEMANTIC_INPUT) { text += cellText(cell) }
-            }
-            if !text.isEmpty { commandRows.append(text) }
-        }
+        let rows = range.map { renderRow($0, frame: frame, cells: cells) }
+        let commandRows = rows.map(\.command).filter { !$0.isEmpty }
         var command = commandRows.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         var renderedCommandRows: Set<Int> = []
         if command.isEmpty {
@@ -3117,11 +3246,7 @@ final class TerminalNSView: NSView,
                     workingDirectory: attachment.workingDirectory
                 )
             }
-            let visibleRows = range.map { row in
-                (0..<Int(frame.cols)).map { column in
-                    cellText(cells[row * Int(frame.cols) + column])
-                }.joined().replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-            }
+            let visibleRows = rows.map(\.text)
             guard let recordedCommand = session.submittedCommand(
                 matchingRenderedText: visibleRows.joined()
             ) else { return nil }
@@ -3137,17 +3262,11 @@ final class TerminalNSView: NSView,
         guard !command.isEmpty else { return nil }
 
         var outputRows: [String] = []
-        if range.lowerBound + 1 < range.upperBound {
-            for y in (range.lowerBound + 1)..<range.upperBound {
-                if renderedCommandRows.contains(y) { continue }
-                let containsCommandInput = (0..<Int(frame.cols)).contains { x in
-                    cells[y * Int(frame.cols) + x].semantic_content == UInt8(GT_SEMANTIC_INPUT)
-                }
-                if containsCommandInput { continue }
-                var text = ""
-                for x in 0..<Int(frame.cols) { text += cellText(cells[y * Int(frame.cols) + x]) }
-                outputRows.append(text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression))
+        for (index, row) in rows.enumerated().dropFirst() {
+            if row.containsCommandInput || renderedCommandRows.contains(range.lowerBound + index) {
+                continue
             }
+            outputRows.append(row.text)
         }
         while outputRows.first?.isEmpty == true { outputRows.removeFirst() }
         while outputRows.last?.isEmpty == true { outputRows.removeLast() }

@@ -67,6 +67,8 @@ typedef struct {
     uint8_t cursor_r, cursor_g, cursor_b;
     const GTCell *cells;
     const uint8_t *row_semantics;
+    /** Per-row versions change when the corresponding cached cells are rebuilt. */
+    const uint64_t *row_versions;
     const GTImage *images;
     size_t image_count;
     const char *title;
@@ -117,6 +119,9 @@ GTSession *gt_session_create_configured(uint16_t cols, uint16_t rows,
                                         const char *shell_integration_directory,
                                         const char **error);
 void gt_session_destroy(GTSession *session);
+
+/** Duplicate the PTY descriptor for readiness notifications. The caller closes it. */
+int gt_session_duplicate_pty(GTSession *session);
 
 /** Read pending PTY output into Ghostty. Returns true when the screen changed. */
 bool gt_session_poll(GTSession *session);

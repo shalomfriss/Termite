@@ -128,6 +128,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     let id = UUID()
     let handle: OpaquePointer?
+    let outputFrameDidChange = PassthroughSubject<Void, Never>()
 
     @Published var title = "Shell"
     @Published var workingDirectory = FileManager.default.currentDirectoryPath
@@ -266,11 +267,34 @@ final class TerminalSession: ObservableObject, Identifiable {
         // clear operations, briefly exposing an implementation detail.
         if !isGraphicalNavigationInProgress,
            gt_session_poll_budgeted(handle, 32 * 1024) {
-            revision &+= 1
             refreshFrame()
+            outputFrameDidChange.send()
         }
+        updateOutputStatus(handle)
+    }
+
+    func startMonitoringOutput() {
+        guard outputMonitor == nil, let handle, isRunning else { return }
+        let descriptor = gt_session_duplicate_pty(handle)
+        guard descriptor >= 0 else { return }
+        outputMonitor = TerminalOutputMonitor(descriptor: descriptor) { [weak self] in
+            self?.poll()
+        }
+    }
+
+    func updateOnDisplayTick() {
+        guard let handle else { return }
+        if outputMonitor == nil {
+            poll()
+        } else {
+            updateOutputStatus(handle)
+        }
+    }
+
+    private func updateOutputStatus(_ handle: OpaquePointer) {
         if !isAlternateScreen { refreshCapturedCommandOutputIfSettled() }
         let running = gt_session_is_running(handle)
+        if !running { outputMonitor = nil }
         if isRunning != running { isRunning = running }
     }
 
@@ -627,18 +651,20 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     private func sendPendingInput(_ data: Data, handle: OpaquePointer) {
         guard !data.isEmpty else { return }
-        beginCommandInputIfNeeded(handle: handle)
+        let startedInput = beginCommandInputIfNeeded(handle: handle)
         commandLine.append(data)
-        refreshCommandPrediction()
         write(data)
+        refreshCommandPrediction()
+        if startedInput { outputFrameDidChange.send() }
     }
 
-    private func beginCommandInputIfNeeded(handle: OpaquePointer) {
-        guard !isMarkingInput else { return }
+    private func beginCommandInputIfNeeded(handle: OpaquePointer) -> Bool {
+        guard !isMarkingInput else { return false }
         refreshCapturedCommandOutput(force: true)
+        isMarkingOutput = false
         gt_session_mark_input(handle)
         isMarkingInput = true
-        revision &+= 1
+        return true
     }
 
     private func submitCommand(_ byte: UInt8, handle: OpaquePointer) {
@@ -3294,6 +3320,7 @@ final class TerminalStore: ObservableObject {
         tab.setGraphicalFoldersFirst(graphicalFoldersFirst, refresh: false)
         tab.setListingBackend(listingBackend, refresh: false)
         tab.setGraphicalMode(graphicalMode)
+        tab.startMonitoringOutput()
         guard autocolorTabs else { return tab }
 
         var colorIndex = Int.random(in: Self.automaticTabColors.indices)
@@ -3320,7 +3347,7 @@ final class TerminalStore: ObservableObject {
 
     private func poll() {
         scheduledJobs.launchDueJobs()
-        for tab in groups.lazy.flatMap(\.tabs) { tab.poll() }
+        for tab in groups.lazy.flatMap(\.tabs) { tab.updateOnDisplayTick() }
     }
 
     private func launchScheduledJob(_ job: ScheduledJob) {
