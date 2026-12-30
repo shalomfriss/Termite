@@ -295,10 +295,18 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     private func updateOutputStatus(_ handle: OpaquePointer) {
+        let wasOutputActive = isCommandOutputActive
         if !isAlternateScreen { refreshCapturedCommandOutputIfSettled() }
         let running = gt_session_is_running(handle)
         if !running { outputMonitor = nil }
         if isRunning != running { isRunning = running }
+        // When output goes quiet (isCommandOutputActive flips false) the block
+        // layout changes — a new prompt block should appear — but no PTY data
+        // arrives to trigger the monitor. Publish the signal so the canvas can
+        // recalculate the layout and set needsDisplay.
+        if wasOutputActive && !isCommandOutputActive {
+            outputFrameDidChange.send()
+        }
     }
 
     func refreshFrame() {
