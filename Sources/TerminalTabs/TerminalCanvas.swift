@@ -532,10 +532,10 @@ final class TerminalNSView: NSView,
             needsDisplay = true
             return
         }
-        // In graphical mode a click on blank space is a Finder-style deselect,
-        // not the anchor of a text marquee. Suppressing the selection here keeps
-        // random highlight rectangles from appearing beneath the file blocks.
-        if pointIsOnEmptyGraphicalArea(at: point) {
+        // A click on empty space below the last content clears selection without
+        // anchoring a new text marquee (Finder-style deselect in graphical mode;
+        // prevent trailing-space selection in terminal mode).
+        if pointIsOnEmptyTerminalArea(at: point) {
             hasGraphicalKeyboardFocus = false
             textSelection = nil
             textSelectionAnchor = nil
@@ -599,7 +599,7 @@ final class TerminalNSView: NSView,
         }
         // Don't let a selection grow into the blank region beneath the blocks in
         // graphical mode — that is the "random selection area" we want to avoid.
-        if pointIsOnEmptyGraphicalArea(at: point) { return }
+        if pointIsOnEmptyTerminalArea(at: point) { return }
         guard let extent = terminalPosition(at: point), extent != anchor else { return }
         textSelection = TerminalTextSelection(anchor: anchor, extent: extent)
         selectedBlockHistoryRows.removeAll()
@@ -1128,22 +1128,26 @@ final class TerminalNSView: NSView,
     /// between blocks or the blank area below all content. Finder treats such a
     /// click as a deselect, never as the start of a text selection, so callers
     /// use this to suppress the terminal's free-form marquee over blank space.
-    private func pointIsOnEmptyGraphicalArea(at point: NSPoint) -> Bool {
-        guard session.graphicalMode,
-              let handle = session.handle,
+    private func pointIsOnEmptyTerminalArea(at point: NSPoint) -> Bool {
+        guard let handle = session.handle,
               let framePointer = gt_session_frame(handle),
               let cells = framePointer.pointee.cells else { return false }
         let frame = framePointer.pointee
         guard !frame.alternate_screen else { return false }
         let ranges = blockRanges(frame: frame, cells: cells)
         let layout = blockVisualLayout(frame: frame, cells: cells, ranges: ranges)
-        // No row under the point means the click landed below the last block.
         guard let row = layout.row(at: point.y, cellHeight: cellHeight, nearest: false) else {
             return true
         }
-        // Rows occupied by file icons are handled by the image/listing paths.
-        if graphicalListingRows(frame: frame).contains(row) { return false }
-        return !rowHasVisibleContent(row, frame: frame, cells: cells)
+        if session.graphicalMode {
+            if graphicalListingRows(frame: frame).contains(row) { return false }
+            return !renderRow(row, frame: frame, cells: cells).hasVisibleContent
+        }
+        guard !renderRow(row, frame: frame, cells: cells).hasVisibleContent else { return false }
+        let cursorRow = frame.cursor_visible ? Int(frame.cursor_y) : (Int(frame.rows) - 1)
+        let lastBlockRow = ranges.last.map { $0.upperBound - 1 } ?? cursorRow
+        let firstBlockRow = ranges.first.map { $0.lowerBound } ?? 0
+        return row < firstBlockRow || row > max(cursorRow, lastBlockRow)
     }
 
     nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
