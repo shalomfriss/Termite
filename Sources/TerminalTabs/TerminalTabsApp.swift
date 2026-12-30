@@ -42,7 +42,7 @@ struct AirApp: App {
                     .help("Open Air settings")
             }
             CommandGroup(replacing: .newItem) {
-                Button("New Tab") { store.newTab() }
+                Button("New Tab") { store.newTab(startingIn: store.selected?.workingDirectory) }
                     .keyboardShortcut("t", modifiers: .command)
                     .help("Create a new terminal tab")
                 Button("New Tab Group") { store.newGroup() }
@@ -180,7 +180,7 @@ struct VerticalPanelHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Spacer().frame(width: 10)
+            Spacer().frame(width: 76)
             SmallIconButton(
                 systemName: "sidebar.left",
                 help: store.tabPanelVisibilityActionTitle
@@ -195,7 +195,7 @@ struct VerticalPanelHeader: View {
             TabSettingsMenu(store: store)
             Spacer()
         }
-        .frame(height: 52)
+        .frame(height: 38)
         .background(TerminalTheme.surface)
     }
 }
@@ -317,7 +317,7 @@ struct HorizontalTabBar: View {
                     store.newGroup()
                 }
                 SmallIconButton(systemName: "plus", help: "New tab (Command-T)") {
-                    store.newTab()
+                    store.newTab(startingIn: store.selected?.workingDirectory)
                 }
                 ScheduledJobsButton(store: store)
                 TabSettingsMenu(store: store)
@@ -390,7 +390,8 @@ struct VerticalTabSidebar: View {
                                 .foregroundStyle(group.id == store.selectedGroupID ? .primary : .secondary)
                                 .help(group.isCollapsed ? "Expand \(group.name)" : "Collapse \(group.name)")
                                 SmallIconButton(systemName: "plus", help: "New tab in \(group.name)") {
-                                    store.newTab(in: group.id)
+                                    store.newTab(in: group.id,
+                                                 startingIn: store.selected?.workingDirectory)
                                 }
                             }
                             .padding(.horizontal, 10)
