@@ -176,7 +176,7 @@ struct VerticalPanelHeader: View {
     @ObservedObject var store: TerminalStore
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             Spacer().frame(width: 10)
             SmallIconButton(
                 systemName: "sidebar.left",
@@ -358,20 +358,6 @@ struct VerticalTabSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                SmallIconButton(systemName: "folder.badge.plus", help: "New tab group") {
-                    store.newGroup()
-                }
-                ScheduledJobsButton(store: store)
-                TabSettingsMenu(store: store)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 46)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(TerminalTheme.border).frame(height: 1)
-            }
-
             ScrollView {
                 LazyVStack(spacing: 12) {
                     ForEach(store.groups) { group in
