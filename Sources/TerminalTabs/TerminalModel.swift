@@ -190,6 +190,7 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var observedCommandOutputByteCount = 0
     private var processedCommandOutputByteCount = 0
     private var commandOutputLastChangedAt: TimeInterval?
+    private var previousTickOutputActive = false
     private var terminalColumns = 100
     private var nextGraphicalImageID: UInt32 = 10_000
     private var nextGraphicalPlacementID: UInt32 = 1
@@ -295,18 +296,20 @@ final class TerminalSession: ObservableObject, Identifiable {
     }
 
     private func updateOutputStatus(_ handle: OpaquePointer) {
-        let wasOutputActive = isCommandOutputActive
         if !isAlternateScreen { refreshCapturedCommandOutputIfSettled() }
         let running = gt_session_is_running(handle)
         if !running { outputMonitor = nil }
         if isRunning != running { isRunning = running }
-        // When output goes quiet (isCommandOutputActive flips false) the block
-        // layout changes — a new prompt block should appear — but no PTY data
-        // arrives to trigger the monitor. Publish the signal so the canvas can
-        // recalculate the layout and set needsDisplay.
-        if wasOutputActive && !isCommandOutputActive {
+        // isCommandOutputActive is a computed property that reads the system
+        // clock. wasOutputActive and !isCommandOutputActive are both evaluated
+        // in the same call, so they both see the same instant — the threshold
+        // is never crossed "between" them. Store the previous tick's value so
+        // the transition is detected across consecutive display-link frames.
+        let nowActive = isCommandOutputActive
+        if previousTickOutputActive && !nowActive {
             outputFrameDidChange.send()
         }
+        previousTickOutputActive = nowActive
     }
 
     func refreshFrame() {
