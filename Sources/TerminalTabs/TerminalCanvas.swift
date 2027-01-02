@@ -1009,6 +1009,11 @@ final class TerminalNSView: NSView,
         }
         if characters == "v",
            let value = NSPasteboard.general.string(forType: .string) {
+            // If a text field (e.g. the AI input bar) has focus, let AppKit handle
+            // Cmd+V normally — the field editor is an NSText/NSTextView instance.
+            if let fr = window?.firstResponder, fr is NSText || fr is NSTextView {
+                return false
+            }
             clearTextSelection()
             session.paste(value)
             return true
