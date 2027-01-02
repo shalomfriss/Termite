@@ -135,8 +135,8 @@ final class AISettings: ObservableObject {
 
     init() {
         provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: Self.providerKey) ?? "") ?? .openAI
-        openAIModel = UserDefaults.standard.string(forKey: Self.openAIModelKey) ?? "chat-latest"
-        anthropicModel = UserDefaults.standard.string(forKey: Self.anthropicModelKey) ?? "claude-sonnet-5"
+        openAIModel = UserDefaults.standard.string(forKey: Self.openAIModelKey) ?? "gpt-4o-mini"
+        anthropicModel = UserDefaults.standard.string(forKey: Self.anthropicModelKey) ?? "claude-sonnet-4-6"
         openAIConnectionMode = AIConnectionMode(
             rawValue: UserDefaults.standard.string(forKey: Self.openAIModeKey) ?? ""
         ) ?? .signIn
@@ -538,46 +538,128 @@ actor CLIRunner {
             : systemPrompt
         let prompt = header + "\n\n" + transcript
         let arguments: [String]
+        let stdinInput: String?
         if provider == .openAI {
-            arguments = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", prompt]
+            // Codex CLI 0.144+ reads the task from stdin rather than a positional
+            // argument. Pass flags only; write the prompt to the process's stdin
+            // so it can be read non-interactively.
+            arguments = ["exec", "--sandbox", "read-only", "--skip-git-repo-check"]
+            stdinInput = prompt
         } else {
-            arguments = ["-p", prompt, "--output-format", "text", "--permission-mode", "plan", "--max-turns", "1"]
+            arguments = ["-p", prompt, "--output-format", "text", "--permission-mode", "plan", "--max-turns", "10"]
+            stdinInput = nil
         }
-        let result = run(executable, arguments: arguments, workingDirectory: workingDirectory)
+        let result = run(executable, arguments: arguments, stdinString: stdinInput, workingDirectory: workingDirectory)
         guard result.status == 0 else {
-            throw AIError.api(result.error.isEmpty ? "The \(provider.title) CLI request failed." : result.error)
+            let raw = result.error.isEmpty ? "" : result.error
+            throw AIError.api(Self.diagnose(cliError: raw, provider: provider))
         }
         let output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else { throw AIError.invalidResponse }
         return output
     }
 
+    /// Translates raw CLI stderr into a human-readable, actionable message.
+    private static func diagnose(cliError raw: String, provider: AIProvider) -> String {
+        // Codex models cache contains a variant (e.g. "audio") the installed
+        // version doesn't recognise. Deleting the cache file forces a refresh.
+        if raw.contains("failed to load models cache") || raw.contains("unknown variant") {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            return """
+            Codex models cache is outdated (contains an unrecognised model type).
+
+            Fix — delete the cache and retry:
+              rm \(home)/.codex/models_cache.json
+
+            Or switch to API key mode in Settings.
+            """
+        }
+        // Claude CLI: max-turns exhausted before a final answer was produced.
+        if raw.contains("Reached max turns") {
+            return "Claude CLI hit its turn limit before finishing. Try again, or switch to API key mode in Settings."
+        }
+        return raw.isEmpty ? "The \(provider.title) CLI request failed." : raw
+    }
+
     private func executable(for provider: AIProvider) -> String? {
         let name = provider == .openAI ? "codex" : "claude"
-        let candidates = ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)"]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/opt/homebrew/bin/\(name)",
+            "/usr/local/bin/\(name)",
+            "/usr/bin/\(name)",
+            "\(home)/.local/bin/\(name)",
+            "\(home)/.npm-global/bin/\(name)",
+            "\(home)/.volta/bin/\(name)",
+        ]
+        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            return found
+        }
+        // Fall back to `which` for non-standard PATH installs (nvm, custom prefixes, etc.)
+        let result = run("/usr/bin/which", arguments: [name])
+        let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.status == 0, !path.isEmpty,
+              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return path
     }
 
     private func run(
         _ executable: String,
         arguments: [String],
+        stdinString: String? = nil,
         workingDirectory: String? = nil
     ) -> (status: Int32, output: String, error: String) {
         let process = Process()
-        let pipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
-        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = stdoutPipe
+        // Keep stderr separate so CLI banners/status lines don't mix with the response.
+        process.standardError = stderrPipe
         if let workingDirectory, FileManager.default.fileExists(atPath: workingDirectory) {
             process.currentDirectoryURL = URL(fileURLWithPath: workingDirectory)
         }
+        let stdinPipe: Pipe?
+        if stdinString != nil {
+            let p = Pipe()
+            process.standardInput = p
+            stdinPipe = p
+        } else {
+            process.standardInput = FileHandle.nullDevice
+            stdinPipe = nil
+        }
         do { try process.run() } catch { return (-1, "", error.localizedDescription) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        // Write prompt to stdin and close the write end so the CLI sees EOF.
+        if let p = stdinPipe, let data = stdinString.map({ Data($0.utf8) }) {
+            p.fileHandleForWriting.write(data)
+            p.fileHandleForWriting.closeFile()
+        }
+        // Read stdout and stderr concurrently to avoid pipe-buffer deadlock.
+        // Use a reference-type holder so the DispatchQueue closure doesn't
+        // mutate a captured var (which Swift 6 strict concurrency rejects).
+        final class DataHolder: @unchecked Sendable { var value = Data() }
+        let stdoutHolder = DataHolder()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            stdoutHolder.value = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let output = String(decoding: data, as: UTF8.self)
-        return (process.terminationStatus, output, process.terminationStatus == 0 ? "" : output)
+        group.wait() // happens-before: stdoutHolder.value is safe to read after this
+        let output = String(decoding: stdoutHolder.value, as: UTF8.self)
+        let errOutput = String(decoding: stderrData, as: UTF8.self)
+        if process.terminationStatus == 0 {
+            return (0, output, "")
+        }
+        // On failure, combine stderr (banner/error) with stdout if both have content.
+        let errorDetail = [errOutput, output]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        return (process.terminationStatus, output, errorDetail)
     }
 }
 
