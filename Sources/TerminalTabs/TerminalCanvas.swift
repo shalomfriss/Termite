@@ -1492,23 +1492,27 @@ final class TerminalNSView: NSView,
         }
 
         guard textSelection != nil else { return }
-        let selectionColor = NSColor(
-            white: 0.72,
-            alpha: 0.22
-        )
+        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.18)
         let historyRow = frame.scroll_offset + UInt64(row)
-        for column in 0..<columns where textSelection?.contains(
-            row: historyRow,
-            column: column,
-            totalColumns: columns
-        ) == true {
-            selectionColor.setFill()
-            NSRect(
-                x: CGFloat(column) * cellWidth + leadingOffset,
-                y: CGFloat(row) * cellHeight + rowOffset,
-                width: cellWidth + 0.5,
-                height: cellHeight
-            ).fill()
+        // Merge consecutive selected columns into runs so the highlight is a
+        // single smooth rectangle rather than a series of per-cell columns.
+        var runStart: Int? = nil
+        for column in 0...columns {
+            let selected = column < columns && textSelection?.contains(
+                row: historyRow, column: column, totalColumns: columns
+            ) == true
+            if selected, runStart == nil {
+                runStart = column
+            } else if !selected, let start = runStart {
+                selectionColor.setFill()
+                NSRect(
+                    x: CGFloat(start) * cellWidth + leadingOffset,
+                    y: CGFloat(row) * cellHeight + rowOffset,
+                    width: CGFloat(column - start) * cellWidth,
+                    height: cellHeight
+                ).fill()
+                runStart = nil
+            }
         }
     }
 
@@ -1653,23 +1657,26 @@ final class TerminalNSView: NSView,
         }
 
         guard textSelection != nil else { return }
-        let selectionColor = NSColor(
-            white: 0.72,
-            alpha: 0.22
-        )
+        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.18)
         let historyRow = frame.scroll_offset + UInt64(row)
-        for column in 0..<Int(frame.cols) where textSelection?.contains(
-            row: historyRow,
-            column: column,
-            totalColumns: Int(frame.cols)
-        ) == true {
-            selectionColor.setFill()
-            NSRect(
-                x: CGFloat(column) * cellWidth + leadingOffset,
-                y: CGFloat(row) * cellHeight,
-                width: cellWidth + 0.5,
-                height: cellHeight
-            ).fill()
+        let cols = Int(frame.cols)
+        var runStart: Int? = nil
+        for column in 0...cols {
+            let selected = column < cols && textSelection?.contains(
+                row: historyRow, column: column, totalColumns: cols
+            ) == true
+            if selected, runStart == nil {
+                runStart = column
+            } else if !selected, let start = runStart {
+                selectionColor.setFill()
+                NSRect(
+                    x: CGFloat(start) * cellWidth + leadingOffset,
+                    y: CGFloat(row) * cellHeight,
+                    width: CGFloat(column - start) * cellWidth,
+                    height: cellHeight
+                ).fill()
+                runStart = nil
+            }
         }
     }
 
