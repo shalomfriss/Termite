@@ -1492,7 +1492,7 @@ final class TerminalNSView: NSView,
         }
 
         guard textSelection != nil else { return }
-        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.18)
+        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.16)
         let historyRow = frame.scroll_offset + UInt64(row)
         // Merge consecutive selected columns into runs so the highlight is a
         // single smooth rectangle rather than a series of per-cell columns.
@@ -1657,7 +1657,7 @@ final class TerminalNSView: NSView,
         }
 
         guard textSelection != nil else { return }
-        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.18)
+        let selectionColor = NSColor(red: 1.0, green: 0.82, blue: 0.1, alpha: 0.16)
         let historyRow = frame.scroll_offset + UInt64(row)
         let cols = Int(frame.cols)
         var runStart: Int? = nil
