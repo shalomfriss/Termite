@@ -199,6 +199,7 @@ struct AIAgentCommandView: View {
 private struct AIMessageView: View {
     let message: AIChatMessage
     let runCommand: ((String) -> Void)?
+    @State private var copied = false
 
     var body: some View {
         if let command = message.command {
@@ -240,16 +241,31 @@ private struct AIMessageView: View {
     private var assistantBubble: some View {
         let segments = AIResponseSegment.parse(message.text)
         return VStack(alignment: .leading, spacing: 10) {
-            Label("AI", systemImage: "sparkles")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(TerminalTheme.cyanMuted)
+            HStack(spacing: 6) {
+                Label("AI", systemImage: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(TerminalTheme.cyanMuted)
+                Spacer()
+                Button(copied ? "Copied" : "Copy",
+                       systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copied = false
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.toolbarIcon)
+                .help("Copy message")
+            }
 
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .text(let txt):
                     Text(txt.trimmingCharacters(in: .newlines))
                         .font(.system(size: 12))
-                        .textSelection(.enabled)
                         .foregroundStyle(TerminalTheme.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .code(let lang, let body):
@@ -257,6 +273,7 @@ private struct AIMessageView: View {
                 }
             }
         }
+        .textSelection(.enabled)
         .padding(11)
         .background(Color.white.opacity(0.035), in: .rect(cornerRadius: 10))
         .overlay {
@@ -394,6 +411,7 @@ struct AIConversationPanel: View {
                             .padding(.top, 4)
                         }
                     }
+                    .textSelection(.enabled)
                     .padding(12)
                 }
                 .onChange(of: session.aiMessages.count) {
