@@ -136,8 +136,11 @@ final class AISettings: ObservableObject {
 
     init() {
         provider = AIProvider(rawValue: UserDefaults.standard.string(forKey: Self.providerKey) ?? "") ?? .openAI
-        openAIModel = UserDefaults.standard.string(forKey: Self.openAIModelKey) ?? "gpt-4o-mini"
-        anthropicModel = UserDefaults.standard.string(forKey: Self.anthropicModelKey) ?? "claude-sonnet-4-6"
+        // Migrate invalid legacy defaults that were saved before the model-name fix.
+        let savedOpenAI = UserDefaults.standard.string(forKey: Self.openAIModelKey)
+        openAIModel = (savedOpenAI == nil || savedOpenAI == "chat-latest") ? "gpt-4o-mini" : savedOpenAI!
+        let savedAnthropic = UserDefaults.standard.string(forKey: Self.anthropicModelKey)
+        anthropicModel = (savedAnthropic == nil || savedAnthropic == "claude-sonnet-5") ? "claude-sonnet-4-6" : savedAnthropic!
         openAIConnectionMode = AIConnectionMode(
             rawValue: UserDefaults.standard.string(forKey: Self.openAIModeKey) ?? ""
         ) ?? .signIn
@@ -589,18 +592,22 @@ actor CLIRunner {
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",
             "/usr/bin/\(name)",
+            "\(home)/.bun/bin/\(name)",          // bun global install
             "\(home)/.local/bin/\(name)",
             "\(home)/.npm-global/bin/\(name)",
             "\(home)/.volta/bin/\(name)",
+            "\(home)/.pnpm/\(name)",
         ]
         if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
             return found
         }
-        // Fall back to `which` for non-standard PATH installs (nvm, custom prefixes, etc.)
-        let result = run("/usr/bin/which", arguments: [name])
+        // The app process inherits a restricted PATH (no ~/.bun/bin, ~/.nvm, etc.) so
+        // plain `which` won't find user-installed CLIs. Use the login shell instead so
+        // it sources the user's profile and sees their full PATH.
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let result = run(shell, arguments: ["-lc", "which \(name) 2>/dev/null"])
         let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard result.status == 0, !path.isEmpty,
-              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        guard !path.isEmpty, FileManager.default.isExecutableFile(atPath: path) else { return nil }
         return path
     }
 

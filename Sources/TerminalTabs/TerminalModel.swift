@@ -2780,12 +2780,21 @@ final class TerminalSession: ObservableObject, Identifiable {
         aiAttachments.removeAll()
         aiError = nil
         isAIResponding = true
-        // Exclude the synthetic agent command bubbles from the provider
-        // conversation. They are UI artifacts that would otherwise produce
-        // consecutive assistant turns (which Anthropic rejects); the model
-        // already saw their output via tool results during the turn that ran
-        // them, and can re-run anything it still needs on a later turn.
-        let history = aiMessages.filter { $0.command == nil }
+        // Build a clean alternating conversation for the API. Filter out synthetic
+        // agent-command bubbles, then collapse any consecutive same-role messages
+        // that accumulate when a prior request was cancelled or returned an error
+        // (the user message is appended before the async work starts, so a failed
+        // turn leaves a dangling user message in aiMessages). Anthropic's API
+        // hard-rejects consecutive same-role messages with a 400 error.
+        let history: [AIChatMessage] = aiMessages
+            .filter { $0.command == nil }
+            .reduce(into: []) { result, msg in
+                if result.last?.role == msg.role {
+                    result[result.count - 1] = msg   // replace stale turn with latest
+                } else {
+                    result.append(msg)
+                }
+            }
         let model = settings.selectedModel
         let wd = workingDirectory
         // Agent mode runs real commands, which only works in API-key mode where
