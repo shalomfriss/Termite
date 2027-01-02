@@ -103,6 +103,18 @@ struct TerminalSurface: View {
 
     private var statusBar: some View {
         HStack(spacing: 10) {
+            if session.isInRemoteSession {
+                sshStatusBadge
+            }
+
+            if let notice = session.sshDisconnectNotice {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(notice)
+                }
+                .foregroundStyle(.orange)
+            }
+
             // The working directory is shown in the top toolbar; don't duplicate
             // it here. Keep the bottom bar for block bookmarks and repo tools.
             Spacer(minLength: 12)
@@ -122,6 +134,24 @@ struct TerminalSurface: View {
             Rectangle()
                 .fill(TerminalTheme.border)
                 .frame(height: 1)
+        }
+    }
+
+    private var sshStatusBadge: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(.green)
+                .frame(width: 6, height: 6)
+            Text(session.sshConnectionHost ?? "SSH")
+                .foregroundStyle(TerminalTheme.cyanMuted)
+            Button {
+                session.forceSSHDisconnect()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.red.opacity(0.7))
+            .help("Force-disconnect SSH (sends ⏎~.)")
         }
     }
 }

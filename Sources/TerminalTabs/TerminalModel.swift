@@ -186,6 +186,9 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var isMarkingInput = false
     private(set) var isMarkingOutput = false
     private(set) var isInRemoteSession = false
+    @Published private(set) var sshConnectionHost: String?
+    @Published var sshDisconnectNotice: String?
+    private var sshDisconnectNoticeTask: Task<Void, Never>?
     private var capturedCommandBlockIndex: Int?
     private var observedCommandOutputByteCount = 0
     private var processedCommandOutputByteCount = 0
@@ -308,6 +311,8 @@ final class TerminalSession: ObservableObject, Identifiable {
         let nowActive = isCommandOutputActive
         if previousTickOutputActive && !nowActive {
             outputFrameDidChange.send()
+            // Output just went quiet — good moment to check whether SSH dropped.
+            checkForSSHDisconnect()
         }
         previousTickOutputActive = nowActive
     }
@@ -1478,8 +1483,12 @@ final class TerminalSession: ObservableObject, Identifiable {
         let exitCommands: Set<String> = ["exit", "logout"]
         if remoteCommands.contains(name) {
             isInRemoteSession = true
+            sshDisconnectNotice = nil
+            // Last non-flag arg is the host (e.g. "ssh -p 2222 user@host" → "user@host")
+            sshConnectionHost = words.dropFirst().last(where: { !$0.hasPrefix("-") })
         } else if exitCommands.contains(name) {
             isInRemoteSession = false
+            sshConnectionHost = nil
         }
     }
 
@@ -2960,6 +2969,45 @@ final class TerminalSession: ObservableObject, Identifiable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > limit else { return trimmed }
         return String(trimmed.prefix(limit)) + "\n…[output truncated]"
+    }
+
+    /// Sends the SSH escape sequence that immediately closes a hung or live
+    /// SSH connection — works even when the network link is dead and typing
+    /// is being swallowed by the blocked SSH process.
+    func forceSSHDisconnect() {
+        // \r ensures we're at the start of a line; ~. is the SSH disconnect escape.
+        sendUserInput(Data("\r~.".utf8))
+    }
+
+    /// Scans the tail of the SSH command's captured output for known disconnect
+    /// messages. Called when command output goes quiet so we catch the moment
+    /// SSH prints its final line and exits.
+    private func checkForSSHDisconnect() {
+        guard isInRemoteSession,
+              let index = capturedCommandBlockIndex,
+              commandBlocks.indices.contains(index) else { return }
+        refreshCapturedCommandOutput(force: true)
+        let tail = String(commandBlocks[index].output.suffix(600))
+        guard !tail.isEmpty else { return }
+        let signalsDisconnect =
+            (tail.contains("Connection to") && tail.contains("closed")) ||
+            tail.contains("Connection closed") ||
+            tail.contains("Disconnected from") ||
+            tail.contains("Broken pipe") ||
+            tail.contains("not responding") ||
+            tail.contains("Connection refused") ||
+            tail.contains("kex_exchange_identification")
+        guard signalsDisconnect else { return }
+        let host = sshConnectionHost
+        isInRemoteSession = false
+        sshConnectionHost = nil
+        sshDisconnectNotice = host.map { "SSH connection to \($0) closed" }
+            ?? "SSH session ended"
+        sshDisconnectNoticeTask?.cancel()
+        sshDisconnectNoticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            self?.sshDisconnectNotice = nil
+        }
     }
 
     func clearAIConversation() {
