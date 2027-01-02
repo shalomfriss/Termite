@@ -195,7 +195,7 @@ struct VerticalPanelHeader: View {
             TabSettingsMenu(store: store)
             Spacer()
         }
-        .frame(height: 38)
+        .frame(height: 28)
         .background(TerminalTheme.surface)
     }
 }
@@ -329,7 +329,7 @@ struct HorizontalTabBar: View {
                 }
                 Spacer(minLength: 8)
             }
-            .frame(height: 38)
+            .frame(height: 28)
 
             if store.selectedGroup?.isCollapsed == false {
                 HStack(spacing: 0) {
@@ -448,18 +448,18 @@ struct CompactTitleBar: View {
                 store.isTabBarVisible = true
             }
             .buttonStyle(.plain)
-            .font(.callout)
+            .font(.system(size: 11, weight: .medium))
             .foregroundStyle(TerminalTheme.cyanMuted)
             .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(TerminalTheme.raised.opacity(0.62), in: .rect(cornerRadius: 7))
+            .frame(height: 20)
+            .background(TerminalTheme.raised.opacity(0.62), in: .rect(cornerRadius: 5))
             .help(store.tabPanelVisibilityActionTitle)
             Spacer()
             ScheduledJobsButton(store: store)
             TabSettingsMenu(store: store)
             Spacer().frame(width: 8)
         }
-        .frame(height: 38)
+        .frame(height: 28)
         .background(TerminalTheme.surface)
     }
 }
@@ -484,7 +484,7 @@ struct GroupButton: View {
             }
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 8)
-            .frame(height: 26)
+            .frame(height: 20)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
