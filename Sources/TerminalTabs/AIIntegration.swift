@@ -58,7 +58,8 @@ struct AIChatMessage: Identifiable, Equatable, Sendable {
 
     var requestContent: String {
         guard !attachments.isEmpty else { return text }
-        return ([text] + attachments.map(\.promptContent)).joined(separator: "\n\n")
+        let parts = ([text].filter { !$0.isEmpty } + attachments.map(\.promptContent))
+        return parts.joined(separator: "\n\n")
     }
 }
 

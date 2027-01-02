@@ -35,18 +35,15 @@ struct TerminalBlockVisualLayout: Equatable {
             )
         }
 
-        // All collapsed blocks are fully collapsed — hide everything, show only the fold button.
-        let fullyCollapsedRangeStarts = Set(ranges.compactMap { range -> Int? in
-            guard collapsedRangeStarts.contains(range.lowerBound), range.count > 1 else { return nil }
-            return range.lowerBound
-        })
+        // Always show one representative row per collapsed block so the user
+        // can see the command/prompt before expanding. The fold button sits
+        // alongside that row rather than replacing all content.
+        let fullyCollapsedRangeStarts: Set<Int> = []
 
-        // For non-fully-collapsed blocks, keep the existing 1-visible-row behaviour.
         let resolvedCollapsedVisibleRows = Dictionary(uniqueKeysWithValues: ranges.compactMap {
             range -> (Int, Int)? in
             guard collapsedRangeStarts.contains(range.lowerBound),
-                  range.count > 1,
-                  !fullyCollapsedRangeStarts.contains(range.lowerBound) else { return nil }
+                  range.count > 1 else { return nil }
             let preferredRow = collapsedVisibleRows[range.lowerBound]
                 .flatMap { range.contains($0) ? $0 : nil }
                 ?? range.lowerBound
@@ -68,29 +65,22 @@ struct TerminalBlockVisualLayout: Equatable {
                         accumulatedOffset -= CGFloat(gap.count) * cellHeight
                     }
                 }
-                let isFullyCollapsed = fullyCollapsedRangeStarts.contains(ranges[rangeIndex].lowerBound)
-                if !isFullyCollapsed {
-                    accumulatedOffset += contentPadding
-                }
+                accumulatedOffset += contentPadding
             }
 
             let range = rangeIndex < ranges.count ? ranges[rangeIndex] : nil
-            let isFullyCollapsed = range.map { fullyCollapsedRangeStarts.contains($0.lowerBound) } ?? false
             let collapsedVisibleRow = range.flatMap { resolvedCollapsedVisibleRows[$0.lowerBound] }
             let isCollapsed = collapsedVisibleRow != nil
 
             // Insert a gap above the first graphical-listing row so the folder
             // icons don't butt up against the command line above them.
             if graphicalTopGap > 0, graphicalGapRows.contains(row),
-               let range, !isFullyCollapsed, !isCollapsed {
+               let range, !isCollapsed {
                 accumulatedOffset += graphicalTopGap
                 gappedRangeStarts.insert(range.lowerBound)
             }
 
-            if isFullyCollapsed, let range, range.contains(row) {
-                hiddenRows.insert(row)
-                rowOffsets[row] = accumulatedOffset
-            } else if let range, let collapsedVisibleRow, range.contains(row) {
+            if let range, let collapsedVisibleRow, range.contains(row) {
                 if row != collapsedVisibleRow { hiddenRows.insert(row) }
                 rowOffsets[row] = accumulatedOffset - CGFloat(row - range.lowerBound) * cellHeight
             } else {
@@ -98,11 +88,7 @@ struct TerminalBlockVisualLayout: Equatable {
             }
 
             if rangeIndex < ranges.count, row + 1 == ranges[rangeIndex].upperBound {
-                if isFullyCollapsed {
-                    // Subtract all rows' natural heights, then add the fixed collapsed visual space.
-                    accumulatedOffset -= CGFloat(ranges[rangeIndex].count) * cellHeight
-                    accumulatedOffset += collapsedBlockHeight + blockSpacing
-                } else if isCollapsed {
+                if isCollapsed {
                     accumulatedOffset -= CGFloat(ranges[rangeIndex].count - 1) * cellHeight
                     accumulatedOffset += contentPadding + blockSpacing
                 } else {
@@ -113,12 +99,6 @@ struct TerminalBlockVisualLayout: Equatable {
         }
 
         var blockFrames = ranges.map { range -> CGRect in
-            if fullyCollapsedRangeStarts.contains(range.lowerBound) {
-                let startVisualY = rowOffsets.indices.contains(range.lowerBound)
-                    ? CGFloat(range.lowerBound) * cellHeight + rowOffsets[range.lowerBound]
-                    : 0
-                return CGRect(x: 0, y: startVisualY, width: 0, height: collapsedBlockHeight)
-            }
             let visibleRow = resolvedCollapsedVisibleRows[range.lowerBound] ?? range.lowerBound
             let firstOffset = rowOffsets.indices.contains(visibleRow) ? rowOffsets[visibleRow] : 0
             let visibleRowCount = resolvedCollapsedVisibleRows[range.lowerBound] != nil
