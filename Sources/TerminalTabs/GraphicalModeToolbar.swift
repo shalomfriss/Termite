@@ -15,25 +15,24 @@ struct GraphicalModeToolbar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Toggle(isOn: $isEnabled) {
                 Label("Graphical", systemImage: "square.grid.2x2")
-                    .font(.callout)
-                    .bold()
+                    .font(.system(size: 11, weight: .semibold))
             }
             .toggleStyle(.button)
             .buttonStyle(.plain)
             .foregroundStyle(isEnabled ? TerminalTheme.canvas : TerminalTheme.text)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
+            .padding(.horizontal, 9)
+            .frame(height: 22)
             .background(
                 isEnabled
                     ? TerminalTheme.cyan
                     : (isToggleHovering ? TerminalTheme.hoverFill : TerminalTheme.subtleFill),
-                in: .rect(cornerRadius: 8)
+                in: .rect(cornerRadius: 6)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: 6)
                     .stroke(isEnabled ? TerminalTheme.cyan.opacity(0.6) : TerminalTheme.border, lineWidth: 1)
             }
             .contentShape(.rect)
@@ -57,39 +56,39 @@ struct GraphicalModeToolbar: View {
 
             Rectangle()
                 .fill(.white.opacity(0.08))
-                .frame(width: 1, height: 22)
+                .frame(width: 1, height: 16)
 
             Image(systemName: "folder.fill")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(TerminalTheme.cyan)
 
-            VStack(alignment: .leading, spacing: 1) {
+            // Single-line directory: name in cyan, parent path muted
+            HStack(spacing: 4) {
                 Text(directoryName)
-                    .font(.callout)
-                    .bold()
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(TerminalTheme.cyan)
                     .lineLimit(1)
                 Text(directorySubtitle)
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .foregroundStyle(TerminalTheme.mutedText)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             .help(session.workingDirectory)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
 
             if isEnabled {
                 if let count = session.graphicalItemCount {
                     Text("^[\(count) item](inflect: true)")
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .monospacedDigit()
                         .foregroundStyle(TerminalTheme.mutedText)
                 }
 
                 if session.isGraphicalNavigationInProgress {
                     ProgressView()
-                        .controlSize(.small)
+                        .controlSize(.mini)
                         .help("Opening folder…")
                 }
 
@@ -128,17 +127,18 @@ struct GraphicalModeToolbar: View {
                     Toggle("Keep Folders on Top", isOn: $foldersFirst)
                 } label: {
                     Image(systemName: "square.grid.3x3.square")
+                        .font(.system(size: 12))
                         .foregroundStyle(isSortMenuHovering ? TerminalTheme.text : TerminalTheme.cyanMuted)
-                        .frame(width: 28, height: 28)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: 28, height: 28)
+                .frame(width: 22, height: 22)
                 .fixedSize()
                 .background(
                     isSortMenuHovering ? .white.opacity(0.08) : .white.opacity(0.04),
-                    in: .rect(cornerRadius: 6)
+                    in: .rect(cornerRadius: 5)
                 )
                 .onHover { isSortMenuHovering = $0 }
                 .animation(.easeOut(duration: 0.10), value: isSortMenuHovering)
@@ -146,7 +146,7 @@ struct GraphicalModeToolbar: View {
 
                 Toggle("Show hidden files", isOn: $showsHiddenFiles)
                     .toggleStyle(.checkbox)
-                    .font(.caption)
+                    .font(.system(size: 11))
                     .foregroundStyle(TerminalTheme.mutedText)
                     .fixedSize()
                     .help("Show files and folders whose names begin with a period")
@@ -155,7 +155,7 @@ struct GraphicalModeToolbar: View {
             }
         }
         .padding(.horizontal, 9)
-        .frame(minHeight: 46)
+        .frame(minHeight: 34)
         .background(TerminalTheme.surface, in: .rect(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
