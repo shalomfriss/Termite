@@ -556,6 +556,10 @@ final class TerminalSession: ObservableObject, Identifiable {
         title = customTitle ?? terminalTitle
     }
 
+    func persistedState() -> PersistedTabState {
+        PersistedTabState(customTitle: customTitle, workingDirectory: workingDirectory)
+    }
+
     func write(_ data: Data) {
         guard let handle else { return }
         data.withUnsafeBytes { bytes in
@@ -2778,6 +2782,24 @@ final class TerminalSession: ObservableObject, Identifiable {
         // Agent mode runs real commands, which only works in API-key mode where
         // we drive the request/tool loop ourselves.
         let agentEnabled = aiAgentModeEnabled && connectionMode == .apiKey
+
+        // Build a compact snapshot of recent terminal activity so the AI has
+        // concrete context — commands, output, errors — without needing to ask.
+        let recentBlocks = commandBlocks.suffix(5).filter { !$0.command.isEmpty }
+        var terminalContext = ""
+        if !recentBlocks.isEmpty {
+            terminalContext = "\n\nRecent terminal activity:\n"
+            for block in recentBlocks {
+                terminalContext += "$ \(block.command)\n"
+                if !block.output.isEmpty {
+                    // Keep a tight preview per command so the prompt stays compact.
+                    let preview = String(block.output.prefix(600))
+                    terminalContext += preview
+                    if !terminalContext.hasSuffix("\n") { terminalContext += "\n" }
+                }
+            }
+        }
+
         let systemPrompt: String
         if agentEnabled {
             systemPrompt = """
@@ -2791,15 +2813,17 @@ final class TerminalSession: ObservableObject, Identifiable {
             explain anything risky before doing it. When done, give a concise, \
             practical answer and format any shell commands in fenced code \
             blocks with a language tag (e.g. ```bash). \
-            Current working directory: \(wd)
+            Current working directory: \(wd)\(terminalContext)
             """
         } else {
             systemPrompt = """
             You are an AI assistant embedded in a macOS terminal emulator. \
             Help with shell commands, scripting, debugging, and terminal workflows. \
+            If the recent terminal activity shows an error or unexpected output, \
+            diagnose it and suggest a fix. \
             Always format shell commands in fenced code blocks with the language tag \
             (e.g. ```bash). Keep responses concise and practical. \
-            Current working directory: \(wd)
+            Current working directory: \(wd)\(terminalContext)
             """
         }
 
@@ -2982,6 +3006,25 @@ enum TabOrientation: String, CaseIterable {
     }
 }
 
+// MARK: - Session persistence
+
+struct PersistedTabState: Codable {
+    var customTitle: String?
+    var workingDirectory: String
+}
+
+struct PersistedGroupState: Codable {
+    var name: String
+    var isCollapsed: Bool
+    var tabs: [PersistedTabState]
+}
+
+struct PersistedSessionState: Codable {
+    var groups: [PersistedGroupState]
+    var selectedGroupIndex: Int
+    var selectedTabIndex: Int
+}
+
 struct TerminalTabGroup: Identifiable {
     let id: UUID
     var name: String
@@ -3016,6 +3059,7 @@ final class TerminalStore: ObservableObject {
     private static let graphicalPreviewOpacityKey = "graphicalPreviewOpacity"
     private static let listingBackendKey = "listingBackend"
     private static let autocolorTabsKey = "autocolorTabs"
+    private static let sessionStateKey = "savedSessionState"
     private static let automaticTabColors = [
         NSColor(srgbRed: 0.55, green: 0.39, blue: 0.48, alpha: 1),
         NSColor(srgbRed: 0.38, green: 0.49, blue: 0.60, alpha: 1),
@@ -3198,12 +3242,21 @@ final class TerminalStore: ObservableObject {
         listingBackend = ListingBackend(
             rawValue: UserDefaults.standard.string(forKey: Self.listingBackendKey) ?? ""
         ) ?? .eza
-        newGroup()
+        if !restoreSessionState() {
+            newGroup(startingIn: FileManager.default.homeDirectoryForCurrentUser.path)
+        }
         displayLink = TerminalDisplayLink { [weak self] in
             self?.poll()
         }
         self.scheduledJobs.setExecutor { [weak self] job in
             self?.launchScheduledJob(job)
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveSessionState() }
         }
     }
 
@@ -3356,6 +3409,59 @@ final class TerminalStore: ObservableObject {
     func select(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
         selectedID = tabs[index].id
+    }
+
+    func saveSessionState() {
+        let groupIndex = groups.firstIndex(where: { $0.id == selectedGroupID }) ?? 0
+        let tabIndex: Int = {
+            guard let group = selectedGroup, let id = selectedID else { return 0 }
+            return group.tabs.firstIndex(where: { $0.id == id }) ?? 0
+        }()
+        let state = PersistedSessionState(
+            groups: groups.map { group in
+                PersistedGroupState(
+                    name: group.name,
+                    isCollapsed: group.isCollapsed,
+                    tabs: group.tabs.map { $0.persistedState() }
+                )
+            },
+            selectedGroupIndex: groupIndex,
+            selectedTabIndex: tabIndex
+        )
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: Self.sessionStateKey)
+        }
+    }
+
+    @discardableResult
+    private func restoreSessionState() -> Bool {
+        guard let data = UserDefaults.standard.data(forKey: Self.sessionStateKey),
+              let state = try? JSONDecoder().decode(PersistedSessionState.self, from: data),
+              !state.groups.isEmpty else { return false }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        for persistedGroup in state.groups {
+            guard !persistedGroup.tabs.isEmpty else { continue }
+            var tabs: [TerminalSession] = []
+            for tabState in persistedGroup.tabs {
+                let dir = FileManager.default.fileExists(atPath: tabState.workingDirectory)
+                    ? tabState.workingDirectory : home
+                let tab = makeTab(startingIn: dir)
+                if let title = tabState.customTitle { tab.rename(to: title) }
+                tabs.append(tab)
+            }
+            let group = TerminalTabGroup(
+                name: persistedGroup.name,
+                tabs: tabs,
+                isCollapsed: persistedGroup.isCollapsed
+            )
+            groups.append(group)
+        }
+        guard !groups.isEmpty else { return false }
+        let gi = min(state.selectedGroupIndex, groups.count - 1)
+        selectedGroupID = groups[gi].id
+        let ti = min(state.selectedTabIndex, groups[gi].tabs.count - 1)
+        selectedID = groups[gi].tabs[ti].id
+        return true
     }
 
     private func makeTab(startingIn directory: String? = nil) -> TerminalSession {
